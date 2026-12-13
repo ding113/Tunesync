@@ -474,7 +474,7 @@ function parseOptionChildren(children: ReactNode): SelectOption[] {
   const result: SelectOption[] = [];
   Children.forEach(children, (child) => {
     if (!isValidElement(child)) return;
-    if (child.type === Fragment) {
+    if (child.type === Fragment || child.type === 'optgroup') {
       result.push(
         ...parseOptionChildren((child as ReactElement<{ children?: ReactNode }>).props.children),
       );
