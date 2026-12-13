@@ -189,6 +189,13 @@ export interface VideoQualityInspection {
   partsCount?: number;
 }
 
+// Missing IDs are unknown. Only explicitly false flags are eligible for an additive write.
+export type FavoriteSync = (
+  ids: string[],
+  mayAdd?: ReadonlySet<string>,
+  signal?: AbortSignal,
+) => Promise<{ flags: Map<string, boolean>; added: Set<string> }>;
+
 export interface MusicPlatformAdapter<T extends PlatformCredentials = PlatformCredentials> {
   readonly platform: Platform;
 
@@ -200,6 +207,10 @@ export interface MusicPlatformAdapter<T extends PlatformCredentials = PlatformCr
   ): Promise<VideoQualityInspection | null>;
   listUserPlaylists(account: AccountContext<T>): Promise<PlaylistSummary[]>;
   listEphemeralPlaylists?(account: AccountContext<T>): Promise<PlaylistSummary[]>;
+  getPlaylistAccess?(
+    account: AccountContext<T>,
+    playlistId: string,
+  ): Promise<'editable' | 'readonly' | FavoriteSync>;
   getPlaylistFingerprint(account: AccountContext<T>, playlistId: string): Promise<string | null>;
   getPlaylistTracks(account: AccountContext<T>, playlistId: string): Promise<CanonicalTrack[]>;
   searchByIsrc(account: AccountContext<T>, isrcs: string[]): Promise<Map<string, CanonicalTrack[]>>;

@@ -554,7 +554,7 @@ export function RulesPage({
     api
       .getPlaylists(editTargetAccountId)
       .then((list) => {
-        if (active) setEditTargetPlaylists(list.filter((p) => p.editable !== false));
+        if (active) setEditTargetPlaylists(list.filter((p) => p.editable !== false || p.favoriteSongs));
       })
       .catch(() => {
         if (active) setEditTargetPlaylists([]);
@@ -605,7 +605,7 @@ export function RulesPage({
       .then((list) => {
         setPlaylistsByAccount((prev) => ({
           ...prev,
-          [accountId]: list.filter((p) => p.editable !== false),
+          [accountId]: list.filter((p) => p.editable !== false || p.favoriteSongs),
         }));
       })
       .catch(() => {
@@ -2062,6 +2062,7 @@ export function RulesPage({
                               return (
                                 <option key={p.id} value={p.id} disabled={isSameAsSource}>
                                   {p.name}
+                                  {p.favoriteSongs ? t('rules.favoriteSongsAppendOnly') : ''}
                                   {p.trackCount !== undefined
                                     ? t('rules.tracks2', { pTrackCount: p.trackCount })
                                     : ''}
@@ -3420,6 +3421,7 @@ export function RulesPage({
                               return (
                                 <option key={p.id} value={p.id} disabled={isSame}>
                                   {p.name}
+                                  {p.favoriteSongs ? t('rules.favoriteSongsAppendOnly') : ''}
                                   {p.trackCount !== undefined
                                     ? t('rules.tracks2', { pTrackCount: p.trackCount })
                                     : ''}

@@ -50,6 +50,7 @@ import {
   computeTrackListFingerprint,
   RateLimitError,
   type AccountContext,
+  type FavoriteSync,
   type MusicPlatformAdapter,
   type PlatformCredentials,
   type SpotifyCredentials,
@@ -93,6 +94,19 @@ import {
 
 const WRITE_FLUSH_BATCH_SIZE = 15;
 const MIRROR_DELETE_CIRCUIT_MIN_COUNT = 5;
+
+function pendingFavoriteStatus(status: string) {
+  return status === 'DEGRADED' || status === 'PENDING_FAVORITE_DEGRADED'
+    ? 'PENDING_FAVORITE_DEGRADED' : 'PENDING_FAVORITE';
+}
+
+function favoriteMappingId(m: typeof syncTrackMappings.$inferSelect) {
+  if (m.direction === 'REVERSE' || !m.targetTrackKey?.startsWith('apple_music:')) return;
+  if (m.status === 'SYNCED' || m.status === 'DEGRADED' ||
+      m.status === 'PENDING_FAVORITE' || m.status === 'PENDING_FAVORITE_DEGRADED') {
+    return m.targetTrackKey.slice('apple_music:'.length);
+  }
+}
 
 export function makeTrackCacheKey(platform: Platform, trackId: string): string {
   return `${platform}:${trackId}`;
@@ -1628,6 +1642,82 @@ export class SyncService {
     };
   }
 
+  private async resolveSyncAccess(rule: typeof syncRules.$inferSelect, target: AccountContext) {
+    const access = await this.adapters.get(target.platform).getPlaylistAccess?.(target, rule.targetPlaylistId);
+    if (access === 'readonly') throw new Error('目标歌单不可编辑，已停止同步');
+    const favorites = typeof access === 'function' ? access : undefined;
+    // Protect both sides before evaluating old snapshots, including rules saved before this policy.
+    let mode = favorites ? 'APPEND_ONLY' : rule.syncMode;
+    if (mode !== 'APPEND_ONLY') {
+      for (const spec of getRuleSourceSpecs(rule)) {
+        const source = this.loadAccountContext(spec.accountId);
+        const sourceAccess = await this.adapters.get(source.platform).getPlaylistAccess?.(source, spec.playlistId);
+        if (typeof sourceAccess === 'function' || sourceAccess === 'readonly') {
+          mode = 'APPEND_ONLY';
+          break;
+        }
+      }
+    }
+    return { mode, favorites };
+  }
+
+  private async reconcileFavorites(
+    favorites: FavoriteSync,
+    mappings: Array<typeof syncTrackMappings.$inferSelect>,
+    eligibleSources: Set<string>,
+    targetIds: Set<string>,
+    signal: AbortSignal,
+  ) {
+    const byId = new Map<string, typeof mappings>();
+    const mayAdd = new Set<string>();
+    for (const mapping of mappings) {
+      const id = favoriteMappingId(mapping);
+      if (!id) continue;
+      const group = byId.get(id) ?? [];
+      group.push(mapping);
+      byId.set(id, group);
+      if (eligibleSources.has(mapping.sourceTrackKey)) mayAdd.add(id);
+    }
+    let added = 0;
+    let pending = 0;
+    const saveBatch = this.ctx.sqlite.transaction(
+      (batch: string[], result?: Awaited<ReturnType<FavoriteSync>>) => {
+        for (const id of batch) {
+          const confirmed = result?.flags.get(id) === true;
+          if (confirmed) targetIds.add(id);
+          else {
+            targetIds.delete(id);
+            if (mayAdd.has(id)) pending++;
+          }
+          for (const mapping of byId.get(id)!) {
+            const waiting = pendingFavoriteStatus(mapping.status);
+            const status = !confirmed ? waiting : waiting === 'PENDING_FAVORITE' ? 'SYNCED' : 'DEGRADED';
+            if (mapping.status === status && !result?.added.has(id)) continue;
+            this.ctx.db.update(syncTrackMappings)
+              .set({ status, ...(confirmed ? { lastSyncedAt: Date.now() } : {}) })
+              .where(and(eq(syncTrackMappings.id, mapping.id), eq(syncTrackMappings.status, mapping.status)))
+              .run();
+          }
+        }
+      },
+    );
+    for (const batch of chunkArray([...byId.keys()], 60)) {
+      if (signal.aborted) break;
+      let result: Awaited<ReturnType<FavoriteSync>>;
+      try {
+        result = await favorites(batch, mayAdd, signal);
+      } catch (error) {
+        // A failed readback must not leave old, unverified successes in the synced count.
+        saveBatch(batch);
+        if (signal.aborted) break;
+        throw error;
+      }
+      saveBatch(batch, result);
+      added += result.added.size;
+    }
+    return { added, pending };
+  }
+
   async runDryPreview(ruleId: string, maxTracks = 50): Promise<DryRunResultDto> {
     const rule = this.ctx.db.select().from(syncRules).where(eq(syncRules.id, ruleId)).get();
     if (!rule) throw new Error(`同步规则不存在: ${ruleId}`);
@@ -1638,6 +1728,7 @@ export class SyncService {
     const targetAdapter = this.adapters.get(targetAccount.platform);
     const aiSettings = this.getAiSettings();
     const policy = rule.versionPolicy as VersionPolicy;
+    const { mode, favorites } = await this.resolveSyncAccess(rule, targetAccount);
 
     const mergedSources = await this.fetchAndMergeRuleSources(rule, {
       emitProgress: true,
@@ -1657,6 +1748,9 @@ export class SyncService {
       .where(eq(syncTrackMappings.ruleId, rule.id))
       .all();
     const mappingBySource = new Map(existingMappings.map((m) => [m.sourceTrackKey, m]));
+    const favoriteFlags = favorites
+      ? (await favorites(existingMappings.map(favoriteMappingId).filter((id): id is string => !!id))).flags
+      : undefined;
 
     const pendingTracks: CanonicalTrack[] = [];
     let alreadySynced = 0;
@@ -1675,11 +1769,13 @@ export class SyncService {
     for (const track of sourceTracks) {
       const key = makeTrackCacheKey(track.platform, track.trackId);
       const existing = mappingBySource.get(key);
-      if (existing && (existing.status === 'SYNCED' || existing.status === 'IGNORED')) {
+      if (existing && (existing.status === 'IGNORED' || (favoriteFlags
+        ? favoriteFlags.get(favoriteMappingId(existing) ?? '') === true
+        : existing.status === 'SYNCED'))) {
         alreadySynced++;
         continue;
       }
-      if (this.getRuleFilterSkipReason(track, rule, dryRunMusicMap)) {
+      if (this.getRuleFilterSkipReason(track, rule, dryRunMusicMap) || this.isDeletedPlaceholderTrack(track)) {
         alreadySynced++;
         continue;
       }
@@ -1692,6 +1788,8 @@ export class SyncService {
     const batchIsrcs: string[] = [];
     if (supportsTrueBatchIsrc(targetAccount.platform)) {
       for (const t of slice) {
+        const existing = mappingBySource.get(makeTrackCacheKey(t.platform, t.trackId));
+        if (favorites && existing && favoriteMappingId(existing)) continue;
         const srcCls = classifyTrackByRules(t);
         const dec = resolveVersionPolicy(policy, srcCls.versionType);
         if (!dec.needsCrossVersion && t.isrc) batchIsrcs.push(t.isrc);
@@ -1732,6 +1830,25 @@ export class SyncService {
     const blockedArtistsSet = this.getBlockedCoverArtistsSet();
     for (let i = 0; i < slice.length; i++) {
       const track = slice[i]!;
+      const existing = mappingBySource.get(makeTrackCacheKey(track.platform, track.trackId));
+      const favoriteId = existing && favoriteMappingId(existing);
+      if (favoriteFlags && favoriteId && existing) {
+        // Actual reconciliation reuses the old match. A fresh search could preview a different song.
+        const cached = this.loadTrackByCacheKey(existing.targetTrackKey!);
+        const reason = favoriteFlags.get(favoriteId) === false
+          ? '将补回原匹配歌曲的收藏' : '收藏状态未知，跳过写入';
+        const candidate: MatchCandidate | null = cached && {
+          track: cached, score: existing.matchScore, versionType: cached.versionType ?? 'UNKNOWN',
+          classifierSource: cached.classifierSource ?? 'RULE', reason,
+        };
+        const sourceVersion = classifyTrackByRules(track).versionType;
+        items.push({
+          sourceTrack: track, sourceVersion, desiredVersion: resolveVersionPolicy(policy, sourceVersion).desiredVersion,
+          status: pendingFavoriteStatus(existing.status), selectedCandidate: candidate,
+          candidates: candidate ? [candidate] : [], reason, alreadyInTarget: false,
+        });
+        continue;
+      }
       const outcome = await matchTrackAcrossPlatforms({
         sourceTrack: track,
         targetAdapter,
@@ -1749,9 +1866,9 @@ export class SyncService {
         videoOptions: ruleVideoOptions,
       });
 
-      const alreadyInTarget = Boolean(
-        outcome.selectedCandidate && existingTargetIds.has(outcome.selectedCandidate.track.trackId),
-      );
+      const candidateId = outcome.selectedCandidate?.track.trackId;
+      const alreadyInTarget = Boolean(candidateId && (favoriteFlags
+        ? favoriteFlags.get(candidateId) === true : existingTargetIds.has(candidateId)));
 
       if (outcome.status === 'SYNCED') synced++;
       else if (outcome.status === 'DEGRADED') degraded++;
@@ -1776,8 +1893,23 @@ export class SyncService {
       });
     }
 
+    if (favorites && favoriteFlags) {
+      const newIds = items.flatMap(({ selectedCandidate }) => {
+        const id = selectedCandidate?.track.trackId;
+        return id && !favoriteFlags.has(id) ? [id] : [];
+      });
+      if (newIds.length) {
+        const { flags } = await favorites(newIds);
+        for (const item of items) {
+          if (item.selectedCandidate && flags.get(item.selectedCandidate.track.trackId) === true) {
+            item.alreadyInTarget = true;
+          }
+        }
+      }
+    }
+
     let toRemoveTracks: CanonicalTrack[] = [];
-    if (rule.syncMode === 'MIRROR') {
+    if (mode === 'MIRROR') {
       const protectedTargetIds = new Set<string>();
       for (const item of items) {
         if (
@@ -1796,7 +1928,7 @@ export class SyncService {
         protectedTargetIds,
       });
       toRemoveTracks = mirrorPreview.targetTracksPreview;
-    } else if (rule.syncMode === 'BIDIRECTIONAL') {
+    } else if (mode === 'BIDIRECTIONAL') {
       const prevSrcSnap = this.ctx.db
         .select()
         .from(playlistSnapshots)
@@ -2007,6 +2139,7 @@ export class SyncService {
       const targetAdapter = this.adapters.get(targetAccount.platform);
       const aiSettings = this.getAiSettings();
       const policy = rule.versionPolicy as VersionPolicy;
+      const { mode, favorites } = await this.resolveSyncAccess(rule, targetAccount);
 
       // Step 1: Fast fingerprint check for Spotify (saves pulling all tracks when unchanged; skipped for BIDIRECTIONAL since Target may have changed)
       const prevSnap = this.ctx.db
@@ -2023,7 +2156,7 @@ export class SyncService {
       if (
         !hasConfiguredExtraSources &&
         !options.force &&
-        rule.syncMode !== 'BIDIRECTIONAL' &&
+        !favorites && mode !== 'BIDIRECTIONAL' &&
         sourceAccount.platform === 'spotify' &&
         prevSnap
       ) {
@@ -2073,7 +2206,7 @@ export class SyncService {
         .where(eq(syncTrackMappings.ruleId, rule.id))
         .all();
 
-      if (!options.force && rule.syncMode !== 'BIDIRECTIONAL' && prevSnap) {
+      if (!options.force && !favorites && mode !== 'BIDIRECTIONAL' && prevSnap) {
         const currentSourceFp = computeTrackListFingerprint(
           isMultiSource
             ? [...new Set(sourceTracks.map((t) => makeTrackCacheKey(t.platform, t.trackId)))]
@@ -2113,7 +2246,7 @@ export class SyncService {
             break;
           }
           const hasMirrorRemoval =
-            rule.syncMode === 'MIRROR' &&
+            mode === 'MIRROR' &&
             existingMappings.some(
               (m) =>
                 m.direction !== 'REVERSE' &&
@@ -2173,10 +2306,13 @@ export class SyncService {
       this.setLiveRuleCounts(rule.id, sourceTracks.length, existingTargetTracks.length);
 
       const bidirectionalNotices: string[] = [];
+      if (mode !== rule.syncMode) {
+        bidirectionalNotices.push('涉及 Apple Music 收藏或只读来源，本次仅单向追加，未执行反向同步或删除');
+      }
 
       // Step 2.5: For BIDIRECTIONAL mode with existing SOURCE & TARGET snapshots, execute 3-way deletion diff FIRST
       // (doing deletions before additions prevents a track deleted on B from being re-added by A->B!)
-      if (rule.syncMode === 'BIDIRECTIONAL' && prevSnap && prevTargetSnap) {
+      if (mode === 'BIDIRECTIONAL' && prevSnap && prevTargetSnap) {
         const biDiff = this.computeBidirectionalRemovals({
           sourceTracks,
           targetTracks: existingTargetTracks,
@@ -2321,9 +2457,16 @@ export class SyncService {
         }
       }
 
+      const eligibleSources = new Set<string>();
       for (const track of sourceTracks) {
         const sourceKey = makeTrackCacheKey(track.platform, track.trackId);
         const existing = mappingBySource.get(sourceKey);
+        if (favorites && existing && favoriteMappingId(existing)) {
+          if (!this.getRuleFilterSkipReason(track, rule, sourceMusicContentMap) &&
+              !this.isDeletedPlaceholderTrack(track)) eligibleSources.add(sourceKey);
+          else skippedCount++;
+          continue;
+        }
         if (existing) {
           if (
             existing.status === 'SYNCED' ||
@@ -2352,6 +2495,21 @@ export class SyncService {
           continue;
         }
         pendingTracks.push(track);
+      }
+
+      let pendingFavorites = 0;
+      if (favorites && existingMappings.length) {
+        syncEventBus.emit({
+          type: 'track_processed', ruleId, runId, timestamp: Date.now(),
+          message: `正在核对 Apple Music 历史收藏（${eligibleSources.size} 条有效来源）`,
+        });
+        const repaired = await this.reconcileFavorites(
+          favorites, existingMappings, eligibleSources, existingTargetIds, abortController.signal,
+        );
+        addedCount += repaired.added;
+        flushedWriteCount += repaired.added;
+        pendingFavorites += repaired.pending;
+        skippedCount += Math.max(0, eligibleSources.size - repaired.added - repaired.pending);
       }
 
       syncEventBus.emit({
@@ -2481,7 +2639,7 @@ export class SyncService {
       const maxAutoRateLimitWaits = isVideoTarget ? 3 : 0;
       const targetPlatformLabel = formatPlatformDisplayName(targetAccount.platform);
       const toWriteTargetIds: string[] = [];
-      const pendingWriteCommits: Array<() => void> = [];
+      const pendingWriteCommits: Array<{ id: string; commit: (confirmed: boolean) => void }> = [];
       const resolveArtistAliases = this.makeArtistAliasResolver(aiSettings);
       const useFreePrematch = this.shouldUseFreePrematch(targetAccount);
       const prematchEnricher = useFreePrematch ? prematchFreeMetadata : undefined;
@@ -2521,12 +2679,33 @@ export class SyncService {
         const batch = toWriteTargetIds.splice(0, toWriteTargetIds.length);
         const commits = pendingWriteCommits.splice(0, pendingWriteCommits.length);
         try {
-          await targetAdapter.addTracks(targetAccount, rule.targetPlaylistId, batch);
-          flushedWriteCount += batch.length;
+          if (favorites) {
+            const { flags, added } = await favorites(batch, new Set(batch), abortController.signal);
+            for (const id of batch) {
+              if (flags.get(id) !== true) {
+                existingTargetIds.delete(id);
+                pendingFavorites++;
+              }
+            }
+            for (const { id, commit } of commits) commit(flags.get(id) === true);
+            flushedWriteCount += added.size;
+            addedCount += added.size;
+          } else {
+            await targetAdapter.addTracks(targetAccount, rule.targetPlaylistId, batch);
+            flushedWriteCount += batch.length;
+            for (const { commit } of commits) commit(true);
+          }
           consecutiveFlushErrors = 0;
           consecutiveRateLimitWaits = 0;
-          for (const commit of commits) commit();
         } catch (err) {
+          if (favorites) {
+            // Keep the matched IDs for the next readback instead of blindly retrying a possible POST.
+            for (const id of batch) existingTargetIds.delete(id);
+            for (const { commit } of commits) commit(false);
+            pendingFavorites += batch.length;
+            if (abortController.signal.aborted) return;
+            throw err;
+          }
           // Put unwritten tracks & DB commits back so failed writes are NEVER falsely marked SYNCED!
           toWriteTargetIds.unshift(...batch);
           pendingWriteCommits.unshift(...commits);
@@ -2703,18 +2882,15 @@ export class SyncService {
           shouldAutoAppend && outcome.selectedCandidate
             ? outcome.selectedCandidate.track.trackId
             : null;
-        const needsTargetWrite = Boolean(
-          targetIdToAppend &&
-            !existingTargetIds.has(targetIdToAppend) &&
-            !toWriteTargetIds.includes(targetIdToAppend),
-        );
+        const needsTargetWrite = targetIdToAppend && (favorites || !existingTargetIds.has(targetIdToAppend));
 
         const prevMapping = mappingBySource.get(sourceKey);
         const mappingId = prevMapping?.id ?? crypto.randomUUID();
         const ts = Date.now();
 
-        const commitMappingAndStats = () => {
-          if (targetIdToAppend) {
+        const commitMappingAndStats = (confirmed: boolean) => {
+          const status = confirmed ? outcome.status : pendingFavoriteStatus(outcome.status);
+          if (confirmed && targetIdToAppend) {
             if (!existingTargetIds.has(targetIdToAppend)) {
               addedToTargetIds.push(targetIdToAppend);
               existingTargetIds.add(targetIdToAppend);
@@ -2728,7 +2904,7 @@ export class SyncService {
               ruleId: rule.id,
               sourceTrackKey: sourceKey,
               targetTrackKey: targetKey,
-              status: outcome.status,
+              status,
               matchScore: outcome.selectedCandidate?.score ?? 0,
               matchReason: outcome.reason,
               retryCount: outcome.status === 'NOT_FOUND' ? (prevMapping?.retryCount ?? 0) + 1 : 0,
@@ -2740,7 +2916,7 @@ export class SyncService {
               target: [syncTrackMappings.ruleId, syncTrackMappings.sourceTrackKey],
               set: {
                 targetTrackKey: targetKey,
-                status: outcome.status,
+                status,
                 matchScore: outcome.selectedCandidate?.score ?? 0,
                 matchReason: outcome.reason,
                 retryCount: outcome.status === 'NOT_FOUND' ? (prevMapping?.retryCount ?? 0) + 1 : 0,
@@ -2750,6 +2926,13 @@ export class SyncService {
               },
             })
             .run();
+
+          if (!confirmed) {
+            if (outcome.status === 'DEGRADED' && rule.reviewOnVersionFallback) {
+              this.upsertUnresolvedReviewRow(mappingId, JSON.stringify(outcome.candidates), 'VERSION_DEGRADED', ts);
+            }
+            return;
+          }
 
           // Enqueue into review_queue only when human action is needed or explicitly requested:
           // - SYNCED: auto-resolve prior reviews
@@ -2782,9 +2965,10 @@ export class SyncService {
             );
           }
 
-          if (outcome.status === 'SYNCED') addedCount++;
-          else if (outcome.status === 'DEGRADED') {
-            addedCount++;
+          if (outcome.status === 'SYNCED') {
+            if (!favorites) addedCount++;
+          } else if (outcome.status === 'DEGRADED') {
+            if (!favorites) addedCount++;
             degradedCount++;
           } else if (outcome.status === 'NEEDS_REVIEW') reviewCount++;
           else if (outcome.status === 'NOT_FOUND') {
@@ -2803,11 +2987,11 @@ export class SyncService {
         };
 
         if (needsTargetWrite && targetIdToAppend) {
-          // Defer SQLite SYNCED/DEGRADED commit until targetAdapter.addTracks() actually succeeds!
-          toWriteTargetIds.push(targetIdToAppend);
-          pendingWriteCommits.push(commitMappingAndStats);
+          // Multiple source versions may map to one ID. They must all wait for the same result.
+          if (!toWriteTargetIds.includes(targetIdToAppend)) toWriteTargetIds.push(targetIdToAppend);
+          pendingWriteCommits.push({ id: targetIdToAppend, commit: commitMappingAndStats });
         } else {
-          commitMappingAndStats();
+          commitMappingAndStats(true);
 
           // Silent-WAF circuit breaker for video targets (e.g. Bilibili soft-blocking search with empty results):
           // If 4 consecutive tracks return 0 raw search candidates, roll back those bogus NOT_FOUND rows
@@ -2887,6 +3071,7 @@ export class SyncService {
               consecutiveFlushErrors++;
               const errMsg = err instanceof Error ? err.message : String(err);
               const isHardWriteFailure =
+                Boolean(favorites) ||
                 /code=(524|80105|301|401|403)|HTTP (401|403)|Cookie|风控|无版权/i.test(errMsg) ||
                 consecutiveFlushErrors >= 2;
               if (isHardWriteFailure) {
@@ -2919,6 +3104,8 @@ export class SyncService {
           consecutiveRateLimitWaits = 0;
         }
 
+        const progressStatus = favorites && needsTargetWrite
+          ? pendingFavoriteStatus(outcome.status) : outcome.status;
         syncEventBus.emit({
           type: 'track_processed',
           ruleId: rule.id,
@@ -2927,8 +3114,8 @@ export class SyncService {
           processed: i + 1,
           total: pendingTracks.length,
           trackTitle: track.title,
-          status: outcome.status,
-          message: `${track.title} → ${outcome.status}`,
+          status: progressStatus,
+          message: `${track.title} → ${progressStatus}`,
           timestamp: Date.now(),
         });
       }
@@ -2946,9 +3133,14 @@ export class SyncService {
         }
       }
 
+      if (abortController.signal.aborted) stopNotice ??= '已由用户手动停止';
+      if (pendingFavorites) {
+        bidirectionalNotices.push(`Apple Music 有 ${pendingFavorites} 首收藏待确认，将在下次同步重新核对`);
+      }
+
       // Step 5.5: MIRROR mode removal (only removes tracks previously mapped by Tunesync, protected by circuit breaker)
       let mirrorNotice: string | null = null;
-      if (!stopNotice && rule.syncMode === 'MIRROR') {
+      if (!stopNotice && mode === 'MIRROR') {
         const latestMappingsForMirror = this.ctx.db
           .select()
           .from(syncTrackMappings)
@@ -3057,7 +3249,7 @@ export class SyncService {
       }
 
       // Step 5.6: BIDIRECTIONAL reverse additions (Side B -> Side A)
-      if (!stopNotice && rule.syncMode === 'BIDIRECTIONAL') {
+      if (!stopNotice && mode === 'BIDIRECTIONAL') {
         const sourceIsReadOnly = isPublicOnlyReadOnlyAccount(sourceAccount);
         if (sourceIsReadOnly) {
           const roMsg = `源账号「${sourceAccount.displayName}」为${formatPlatformDisplayName(sourceAccount.platform)}公开只读模式，无法执行反向（B → A）写入，请改用 Cookie 模式`;
@@ -3446,7 +3638,7 @@ export class SyncService {
           })
           .run();
 
-        const finalTargetTrackIds = [
+        const finalTargetTrackIds = favorites ? [...existingTargetIds] : [
           ...new Set([...existingTargetTracks.map((t) => t.trackId), ...addedToTargetIds]),
         ];
         const finalTargetFp = computeTrackListFingerprint(finalTargetTrackIds);
@@ -3632,7 +3824,7 @@ export class SyncService {
   }
 
   /**
-   * Batch-sync all enabled rules (or a subset of rule IDs), sharing source playlist fetches
+   * Batch-sync enabled rules, optionally scoped to a subset, sharing source playlist fetches
    * across multi-platform fan-out rules (1 source -> N targets).
    */
   async runBatchRules(ruleIds?: string[]): Promise<{
@@ -3641,16 +3833,14 @@ export class SyncService {
     results: Array<{ ruleId: string; status: string; error?: string }>;
   }> {
     const allRules = this.ctx.db.select().from(syncRules).all();
-    const targets = ruleIds
-      ? allRules.filter((r) => ruleIds.includes(r.id))
-      : allRules.filter((r) => r.enabled);
+    const targets = ruleIds ? allRules.filter((r) => ruleIds.includes(r.id)) : allRules;
 
     const sourceTrackCache = new Map<string, CanonicalTrack[]>();
     const results: Array<{ ruleId: string; status: string; error?: string }> = [];
     let skipped = 0;
 
     for (const rule of targets) {
-      if (this.runningRules.has(rule.id)) {
+      if (!rule.enabled || this.runningRules.has(rule.id)) {
         skipped++;
         continue;
       }
@@ -3672,7 +3862,13 @@ export class SyncService {
         }
       }
 
-      const primaryCacheKey = `${rule.sourceAccountId}:${rule.sourcePlaylistId}`;
+      // Prefetch and earlier rules may take minutes. Do not start a rule paused in the meantime.
+      const current = this.ctx.db.select().from(syncRules).where(eq(syncRules.id, rule.id)).get();
+      if (!current?.enabled || this.runningRules.has(rule.id)) {
+        skipped++;
+        continue;
+      }
+      const primaryCacheKey = `${current.sourceAccountId}:${current.sourcePlaylistId}`;
       try {
         const run = await this.runSyncRule(rule.id, {
           force: true,
@@ -3809,14 +4005,17 @@ export class SyncService {
     );
     const writePlaylistId = isReverse ? rule.sourcePlaylistId : rule.targetPlaylistId;
     const writeAdapter = this.adapters.get(writeAccount.platform);
+    const access = await writeAdapter.getPlaylistAccess?.(writeAccount, writePlaylistId);
 
     // Prevent adding duplicate same-ID entries when the track already exists in the playlist
     let alreadyExisted = false;
-    try {
-      const existingTracks = await writeAdapter.getPlaylistTracks(writeAccount, writePlaylistId);
-      alreadyExisted = existingTracks.some((t) => t.trackId === chosenTrack.trackId);
-    } catch {
-      // Best-effort check; proceed with addTracks if read fails transiently
+    if (typeof access !== 'function') {
+      try {
+        const existingTracks = await writeAdapter.getPlaylistTracks(writeAccount, writePlaylistId);
+        alreadyExisted = existingTracks.some((t) => t.trackId === chosenTrack.trackId);
+      } catch {
+        // Best-effort check; proceed with addTracks if read fails transiently
+      }
     }
     if (!alreadyExisted) {
       await writeAdapter.addTracks(writeAccount, writePlaylistId, [chosenTrack.trackId]);
@@ -4549,9 +4748,9 @@ export class SyncService {
     const rule = this.ctx.db.select().from(syncRules).where(eq(syncRules.id, ruleId)).get();
     if (!rule) throw new Error(`同步规则不存在: ${ruleId}`);
 
-    const sourceAccount = this.loadAccountContext(rule.sourceAccountId);
     const targetAccount = this.loadAccountContext(rule.targetAccountId);
     const targetAdapter = this.adapters.get(targetAccount.platform);
+    const { favorites } = await this.resolveSyncAccess(rule, targetAccount);
 
     const existingTargetTracks = await targetAdapter.getPlaylistTracks(
       targetAccount,
@@ -4576,9 +4775,41 @@ export class SyncService {
       return filterSourceIds.has(rawId);
     };
 
+    if (favorites && options.mode === 'restore_mapped') {
+      if (this.isRuleRunning(ruleId)) throw new Error('该规则正在同步中');
+      const controller = new AbortController();
+      this.runningRules.set(ruleId, controller);
+      try {
+        const selected = ruleMappings.filter((m) => matchesSourceFilter(m.sourceTrackKey) && favoriteMappingId(m));
+        const { tracks } = await this.fetchAndMergeRuleSources(rule);
+        const aiSettings = this.getAiSettings();
+        const content = rule.skipNonMusic && tracks.length
+          ? (await classifyTracksMusicContent(this.ctx, tracks, { aiSettings, useAi: aiSettings.mode !== 'disabled' })).map
+          : undefined;
+        const eligible = new Set(tracks
+          .filter((t) => !this.getRuleFilterSkipReason(t, rule, content) && !this.isDeletedPlaceholderTrack(t))
+          .map((t) => makeTrackCacheKey(t.platform, t.trackId)));
+        const { added, pending } = await this.reconcileFavorites(
+          favorites, selected, eligible, existingTargetIds, controller.signal,
+        );
+        if (!controller.signal.aborted) this.setLiveRuleCounts(rule.id, tracks.length, existingTargetIds.size);
+        return {
+          mode: options.mode, restoredCount: added, resetCount: 0,
+          skippedCount: Math.max(0, (filterSourceIds?.size ?? selected.length) - added),
+          message: `${controller.signal.aborted ? '已停止，' : ''}已补回 ${added} 首收藏，${pending} 首待确认`,
+        };
+      } finally {
+        this.runningRules.delete(ruleId);
+      }
+    }
+
+    const favoriteFlags = favorites
+      ? (await favorites(ruleMappings.map(favoriteMappingId).filter((id): id is string => !!id))).flags
+      : undefined;
     const missingMappings = ruleMappings.filter((m) => {
       if (m.direction === 'REVERSE') return false;
       if (!matchesSourceFilter(m.sourceTrackKey)) return false;
+      if (favoriteFlags) return favoriteFlags.get(favoriteMappingId(m) ?? '') === false;
       if ((m.status === 'SYNCED' || m.status === 'DEGRADED') && m.targetTrackKey) {
         const tId = this.stripPlatformPrefix(m.targetTrackKey, targetAccount.platform);
         return !existingTargetIds.has(tId);
@@ -5273,6 +5504,7 @@ export class SyncService {
     }
 
     let totalAdded = 0;
+    let rulesTriggered = 0;
     const results: AccountRetryNotFoundResultDto['results'] = [];
 
     for (const r of skippedRunningRules) {
@@ -5287,6 +5519,8 @@ export class SyncService {
     }
 
     for (const r of runnableRules) {
+      const current = this.ctx.db.select().from(syncRules).where(eq(syncRules.id, r.id)).get();
+      if (!current?.enabled || current.targetAccountId !== accountId) continue;
       if (this.isRuleRunning(r.id)) {
         results.push({
           ruleId: r.id,
@@ -5306,6 +5540,7 @@ export class SyncService {
         .run();
 
       try {
+        rulesTriggered++;
         const run = await this.runSyncRule(r.id, { force: true });
         totalAdded += run.addedCount;
         results.push({
@@ -5339,7 +5574,7 @@ export class SyncService {
     } else if (runnableRules.length === 0) {
       parts.push(`所有 ${skippedRunningRules.length} 条含缺曲规则均正在同步中，已跳过本次重试`);
     } else {
-      parts.push(`已重跑 ${runnableRules.length} 条含缺曲规则，共补全 ${totalAdded} 首`);
+      parts.push(`已重跑 ${rulesTriggered} 条含缺曲规则，共补全 ${totalAdded} 首`);
       if (skippedRunningRules.length > 0) {
         parts.push(`跳过 ${skippedRunningRules.length} 条正在同步的规则`);
       }
@@ -5350,7 +5585,7 @@ export class SyncService {
       platform: account.platform,
       scannedLibrary,
       scanMessage,
-      rulesTriggered: runnableRules.length,
+      rulesTriggered,
       totalAdded,
       results,
       message: parts.join('，'),

@@ -72,6 +72,8 @@ export interface PlaylistSummary {
   isPublic?: boolean;
   ownerName?: string;
   editable?: boolean;
+  /** A system playlist that accepts favorites, never ordinary playlist edits. */
+  favoriteSongs?: boolean;
 }
 
 export interface RuleSourceDto {

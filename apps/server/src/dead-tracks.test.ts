@@ -423,6 +423,9 @@ describe('Phase 2.2: Platform Availability Mappers', () => {
       globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'GET' && url.endsWith('/me/library/playlists/p.pl1')) {
+          return Response.json({ data: [{ id: 'p.pl1', attributes: { canEdit: true } }] });
+        }
         if (method === 'GET' && url.includes('/me/library/playlists/p.pl1/tracks')) {
           return new Response(
             JSON.stringify({

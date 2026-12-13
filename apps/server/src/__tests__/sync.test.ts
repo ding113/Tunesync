@@ -1106,6 +1106,9 @@ describe('End-to-End Fastify Server & APPEND_ONLY Sync Engine', () => {
       const headers = new Headers(init?.headers);
       calls.push({ url, method, mediaToken: headers.get('media-user-token') });
 
+      if (method === 'GET' && url.endsWith('/me/library/playlists/p.testPl')) {
+        return Response.json({ data: [{ id: 'p.testPl', attributes: { canEdit: true } }] });
+      }
       if (method === 'GET' && url.includes('/me/library/playlists/p.testPl/tracks')) {
         return new Response(
           JSON.stringify({
@@ -1151,12 +1154,12 @@ describe('End-to-End Fastify Server & APPEND_ONLY Sync Engine', () => {
 
       await adapter.removeTracks(acc, 'p.testPl', ['1440806723']);
 
-      expect(calls).toHaveLength(2);
-      expect(calls[1]?.method).toBe('DELETE');
-      expect(calls[1]?.url).toBe(
+      expect(calls).toHaveLength(3);
+      expect(calls[2]?.method).toBe('DELETE');
+      expect(calls[2]?.url).toBe(
         'https://amp-api.music.apple.com/v1/me/library/playlists/p.testPl/tracks?ids[library-songs]=i.mockLibSong001&mode=all&art%5Burl%5D=f',
       );
-      expect(calls[1]?.mediaToken).toBe('mut-secret-token');
+      expect(calls[2]?.mediaToken).toBe('mut-secret-token');
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -1173,6 +1176,9 @@ describe('End-to-End Fastify Server & APPEND_ONLY Sync Engine', () => {
       const method = (init?.method ?? 'GET').toUpperCase();
       calledUrls.push(`${method} ${url}`);
 
+      if (method === 'GET' && url.endsWith('/me/library/playlists/p.cnPl')) {
+        return Response.json({ data: [{ id: 'p.cnPl', attributes: { name: 'Favorite Songs', canEdit: true } }] });
+      }
       if (url.includes('/catalog/cn/search')) {
         return new Response(JSON.stringify({ errors: [{ status: '429', code: '42900' }] }), {
           status: 429,

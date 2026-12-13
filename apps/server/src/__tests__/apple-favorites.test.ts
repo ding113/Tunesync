@@ -1,0 +1,292 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CanonicalTrack } from '@tunesync/shared';
+import { AdapterRegistry, AppleMusicAdapter } from '../adapters/index.js';
+import { buildServer } from '../app.js';
+import { encryptJson, platformAccounts, playlistSnapshots, syncRules, syncTrackMappings } from '../db/index.js';
+
+const credentials = {
+  authMode: 'web_token' as const, developerToken: 'mock', mediaUserToken: 'mock',
+  storefront: 'us', preferredLocale: 'en-US',
+};
+const apple = {
+  id: 'apple', platform: 'apple_music' as const, displayName: 'Apple',
+  storefront: 'us', authMode: 'web_token', credentials,
+};
+
+function mockApple() {
+  const playlists = [
+    { id: 'p.star', attributes: { name: 'Favorite Songs', canEdit: false, isPublic: false } },
+    { id: 'p.mine', attributes: { name: 'Favorite Songs', canEdit: true, isPublic: false } },
+    { id: 'p.other', attributes: { name: 'Favorite Songs', canEdit: false, isPublic: true } },
+    { id: 'p.unknown', attributes: { name: 'Favorite Songs' } },
+  ];
+  const flags = new Map<string, boolean>();
+  const posts: string[][] = [];
+  const unexpected: string[] = [];
+  const methods = {
+    readError: 0,
+    read: (id: string) => flags.get(id),
+    accept: (ids: string[]) => { for (const id of ids) flags.set(id, true); },
+  };
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+    const { pathname, searchParams } = new URL(input);
+    const method = init.method ?? 'GET';
+    if (method === 'GET' && pathname === '/v1/me/library/playlists') return Response.json({ data: playlists });
+    if (method === 'GET' && pathname.startsWith('/v1/me/library/playlists/')) {
+      return Response.json({ data: playlists.filter((p) => pathname.endsWith(`/${p.id}`)) });
+    }
+    if (method === 'GET' && pathname === '/v1/catalog/us/songs' &&
+        searchParams.get('fields[songs]')?.includes('inFavorites') && searchParams.get('relate') === 'library') {
+      if (methods.readError) return new Response(null, { status: methods.readError });
+      const ids = searchParams.get('ids')!.split(',');
+      return Response.json({ data: ids.filter((id) => id !== '999').map((id) => ({
+        id, attributes: { inFavorites: methods.read(id) },
+      })) });
+    }
+    if (method === 'POST' && pathname === '/v1/me/favorites' && searchParams.has('ids[songs]')) {
+      const ids = searchParams.get('ids[songs]')!.split(',');
+      posts.push(ids);
+      methods.accept(ids);
+      return new Response(null, { status: 202 });
+    }
+    unexpected.push(`${method} ${pathname}`);
+    return new Response(null, { status: 403 });
+  }));
+  return { flags, posts, unexpected, methods };
+}
+
+function song(id: string): CanonicalTrack {
+  return { platform: 'spotify', trackId: id, title: `Song ${id}`, artists: ['Test Band'], durationMs: 200_000 };
+}
+
+async function fixture(mode = 'BIDIRECTIONAL') {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunesync-favorites-'));
+  const adapters = new AdapterRegistry();
+  const source = adapters.get('spotify');
+  const target = adapters.get('apple_music');
+  const { app, syncService, ctx } = await buildServer({ dataDir, enableScheduler: false, adapters });
+  const api = mockApple();
+  const getSource = vi.spyOn(source, 'getPlaylistTracks').mockResolvedValue([]);
+  const getTarget = vi.spyOn(target, 'getPlaylistTracks').mockResolvedValue([]);
+  const remove = vi.fn(async () => {});
+  source.removeTracks = remove;
+  const reverse = vi.spyOn(source, 'addTracks').mockResolvedValue();
+  const find = vi.spyOn(target, 'searchTracks').mockResolvedValue([]);
+  for (const platform of ['apple_music', 'spotify']) {
+    ctx.db.insert(platformAccounts).values({
+      id: platform, platform, displayName: platform, createdAt: 1,
+      credentialsEncrypted: encryptJson(platform === 'apple_music' ? credentials : {}, dataDir),
+    }).run();
+  }
+  ctx.db.insert(syncRules).values({
+    id: 'rule', name: 'Rule', createdAt: 1, sourceAccountId: 'spotify', sourcePlaylistId: 'src',
+    targetAccountId: 'apple_music', targetPlaylistId: 'p.star', syncMode: mode, excludeKeywords: 'excluded',
+  }).run();
+  function seed(id: string, status = 'SYNCED') {
+    ctx.db.insert(syncTrackMappings).values({
+      id, ruleId: 'rule', sourceTrackKey: `spotify:${id}`, targetTrackKey: `apple_music:${id}`,
+      status, lastSyncedAt: 1,
+    }).run();
+  }
+  const statuses = () => Object.fromEntries(ctx.db.select().from(syncTrackMappings).all()
+    .map((m) => [m.sourceTrackKey, m.status]));
+  const snapshot = () => JSON.parse(ctx.db.select().from(playlistSnapshots).all()
+    .find((s) => s.side === 'TARGET')!.trackIdsJson) as string[];
+  const close = async () => {
+    await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    expect(api.unexpected).toEqual([]);
+  };
+  return { ...api, app, ctx, syncService, getSource, getTarget, remove, reverse, find, seed, statuses, snapshot, close };
+}
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('Apple Music Favorite Songs', () => {
+  it('distinguishes editable namesakes and fails closed on ambiguous metadata and deletes', async () => {
+    const { unexpected, posts } = mockApple();
+    const adapter = new AppleMusicAdapter();
+    const playlists = await adapter.listUserPlaylists(apple);
+    expect(playlists.filter((p) => p.favoriteSongs).map((p) => p.id)).toEqual(['p.star']);
+    expect(await adapter.getPlaylistAccess(apple, 'p.mine')).toBe('editable');
+    for (const id of ['p.other', 'p.unknown', 'p.notFound']) {
+      await expect(adapter.addTracks(apple, id, ['11'])).rejects.toThrow();
+    }
+    await expect(adapter.removeTracks(apple, 'p.star', ['11'])).rejects.toThrow(/收藏/);
+    expect(posts).toEqual([]);
+    expect(unexpected).toEqual([]);
+  });
+
+  it('accepts delayed confirmation but never treats 202, omitted flags or missing IDs as success', async () => {
+    const { methods, flags, posts, unexpected } = mockApple();
+    const adapter = new AppleMusicAdapter();
+    flags.set('10', true);
+    flags.set('11', false);
+    let reads = 0;
+    methods.accept = () => {};
+    methods.read = (id) => id === '11' ? ++reads > 2 : flags.get(id);
+    await adapter.addTracks(apple, 'p.star', ['10', '11', '11']);
+    expect(reads).toBe(3);
+    await expect(adapter.addTracks(apple, 'p.star', ['12', '999', 'i.local'])).rejects.toThrow(/3 首/);
+    expect(posts).toEqual([['11']]);
+    expect(unexpected).toEqual([]);
+  });
+
+  it('preserves confirmed batches if a later batch fails, then resumes without duplicating writes', async () => {
+    const f = await fixture('APPEND_ONLY');
+    try {
+      const ids = Array.from({ length: 61 }, (_, i) => String(i + 1));
+      f.getSource.mockResolvedValue(ids.map(song));
+      for (const id of ids) {
+        f.seed(id, 'PENDING_FAVORITE');
+        f.flags.set(id, false);
+      }
+      f.methods.accept = (batch) => {
+        for (const id of batch) f.flags.set(id, true);
+        if (f.posts.length === 2) f.methods.readError = 403;
+      };
+      await expect(f.syncService.runSyncRule('rule')).rejects.toThrow(/403/);
+      expect(f.posts.map((batch) => batch.length)).toEqual([60, 1]);
+      expect(Object.values(f.statuses()).filter((s) => s === 'SYNCED')).toHaveLength(60);
+      f.methods.readError = 0;
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ addedCount: 0, status: 'SUCCESS' });
+      expect(f.posts).toHaveLength(2);
+      expect(f.snapshot()).toHaveLength(61);
+    } finally { await f.close(); }
+  });
+
+  it('repairs eligible historical pairs without reverse writes or snapshot-based deletion', async () => {
+    const f = await fixture();
+    try {
+      f.getSource.mockResolvedValue([song('1'), song('2'), song('3'), { ...song('5'), title: 'Excluded' }, song('6')]);
+      f.getTarget.mockResolvedValue([{ ...song('9'), platform: 'apple_music' }]);
+      for (const id of ['1', '2', '3', '4', '5', '6']) {
+        f.seed(id, id === '2' ? 'DEGRADED' : id === '6' ? 'IGNORED' : 'SYNCED');
+        if (id !== '3') f.flags.set(id, id === '1');
+      }
+      for (const side of ['SOURCE', 'TARGET']) {
+        f.ctx.db.insert(playlistSnapshots).values({ id: side, ruleId: 'rule', side,
+          capturedAt: 1, fingerprint: 'old', trackIdsJson: '["1","2","3","4"]' }).run();
+      }
+      const preview = await f.syncService.runDryPreview('rule');
+      expect(preview.summary.toRemove).toBe(0);
+      expect(preview.pendingCount).toBe(2);
+      expect(preview.items.map((item) => item.status)).toEqual(['PENDING_FAVORITE_DEGRADED', 'PENDING_FAVORITE']);
+      expect(f.statuses()['spotify:2']).toBe('DEGRADED');
+      expect(f.posts).toEqual([]);
+      const result = await f.syncService.runSyncRule('rule');
+      expect(result).toMatchObject({ addedCount: 1, removedCount: 0, status: 'PARTIAL' });
+      expect(f.posts).toEqual([['2']]);
+      expect(f.statuses()).toEqual({ 'spotify:1': 'SYNCED', 'spotify:2': 'DEGRADED',
+        'spotify:3': 'PENDING_FAVORITE', 'spotify:4': 'PENDING_FAVORITE',
+        'spotify:5': 'PENDING_FAVORITE', 'spotify:6': 'IGNORED' });
+      expect(f.snapshot().sort()).toEqual(['1', '2', '9']);
+      expect(f.remove).not.toHaveBeenCalled();
+      expect(f.reverse).not.toHaveBeenCalled();
+      expect(f.find).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+  });
+
+  it('confirms a mixed batch per ID and retries duplicate pending pairs even on unchanged sources', async () => {
+    const f = await fixture('APPEND_ONLY');
+    try {
+      f.getSource.mockResolvedValue([song('1'), song('2'), { ...song('2'), trackId: 'alias' }]);
+      f.find.mockImplementation(async (_account, query) => [
+        { ...song(query.title.endsWith('1') ? '1' : '2'), platform: 'apple_music' },
+      ]);
+      f.getTarget.mockResolvedValue([{ ...song('2'), platform: 'apple_music' }]);
+      f.flags.set('1', false);
+      f.flags.set('2', false);
+      f.methods.accept = () => { f.flags.set('1', true); };
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ status: 'PARTIAL', addedCount: 1 });
+      expect(f.posts).toEqual([['1', '2']]);
+      expect(f.statuses()).toEqual({ 'spotify:1': 'SYNCED', 'spotify:2': 'PENDING_FAVORITE',
+        'spotify:alias': 'PENDING_FAVORITE' });
+      expect(f.snapshot()).toEqual(['1']);
+      f.methods.accept = () => { f.flags.set('2', true); };
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ status: 'SUCCESS', addedCount: 1 });
+      expect(new Set(Object.values(f.statuses()))).toEqual(new Set(['SYNCED']));
+      expect((await f.syncService.runSyncRule('rule')).addedCount).toBe(0);
+      expect(f.posts).toEqual([['1', '2'], ['2']]);
+    } finally { await f.close(); }
+  });
+
+  it('retains a degraded mapping on readback failure and recovers without a second POST', async () => {
+    const f = await fixture('MIRROR');
+    try {
+      f.seed('1', 'DEGRADED');
+      f.getSource.mockResolvedValue([song('1')]);
+      f.flags.set('1', false);
+      f.methods.accept = () => {
+        f.flags.set('1', true);
+        f.methods.readError = 403;
+      };
+      await expect(f.syncService.runSyncRule('rule')).rejects.toThrow(/403/);
+      expect(f.statuses()).toEqual({ 'spotify:1': 'PENDING_FAVORITE_DEGRADED' });
+      f.methods.readError = 0;
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ addedCount: 0, removedCount: 0 });
+      expect(f.statuses()).toEqual({ 'spotify:1': 'DEGRADED' });
+      expect(f.posts).toEqual([['1']]);
+      expect(f.find).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+  });
+
+  it('uses current eligible source tracks and verified flags for manual repairs', async () => {
+    const f = await fixture();
+    try {
+      f.getSource.mockResolvedValue([song('1'), song('2'), { ...song('3'), title: 'Excluded' }, song('5')]);
+      f.getTarget.mockResolvedValue([{ ...song('2'), platform: 'apple_music' }]);
+      for (const id of ['1', '2', '3', '4', '5']) {
+        f.seed(id, id === '2' ? 'PENDING_FAVORITE' : 'SYNCED');
+        f.flags.set(id, id === '1');
+      }
+      const result = await f.syncService.resyncMissingTracks('rule', {
+        mode: 'restore_mapped', sourceTrackIds: ['1', 'spotify:2', '3', '4'],
+      });
+      expect(result.restoredCount).toBe(1);
+      expect(f.posts).toEqual([['2']]);
+      expect(f.statuses()['spotify:2']).toBe('SYNCED');
+      expect(f.syncService.isRuleRunning('rule')).toBe(false);
+    } finally { await f.close(); }
+  });
+
+  it('does not issue a POST if stopped while checking a batch of historical favorites', async () => {
+    const f = await fixture();
+    try {
+      f.getSource.mockResolvedValue([song('1')]);
+      f.seed('1');
+      f.methods.read = () => {
+        f.syncService.cancelSyncRule('rule');
+        return false;
+      };
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ status: 'PARTIAL', addedCount: 0 });
+      expect(f.posts).toEqual([]);
+      expect(f.remove).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+  });
+
+  it('skips disabled rules for all, explicit IDs, and a pause during batch prefetch', async () => {
+    const f = await fixture();
+    try {
+      const batch = async (payload: { ruleIds?: string[] }) => {
+        const response = await f.app.inject({ method: 'POST', url: '/api/rules/sync-all', payload });
+        expect(response.json()).toMatchObject({ started: 0, skipped: 1, results: [] });
+      };
+      f.ctx.db.update(syncRules).set({ enabled: false }).run();
+      await batch({});
+      await batch({ ruleIds: ['rule'] });
+      expect(f.getSource).not.toHaveBeenCalled();
+      f.ctx.db.update(syncRules).set({ enabled: true }).run();
+      f.getSource.mockImplementationOnce(async () => {
+        f.ctx.db.update(syncRules).set({ enabled: false }).run();
+        return [song('1')];
+      });
+      await batch({});
+      expect(f.getTarget).not.toHaveBeenCalled();
+      expect(f.posts).toEqual([]);
+    } finally { await f.close(); }
+  });
+});

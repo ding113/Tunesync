@@ -8,6 +8,7 @@ import {
   type AccountContext,
   type AppleMusicCredentials,
   type AuthHealth,
+  type FavoriteSync,
   type MusicPlatformAdapter,
   type SearchQuery,
 } from './base.js';
@@ -15,6 +16,28 @@ import { syncEventBus } from '../core/events.js';
 
 const AM_API_BASE = 'https://api.music.apple.com/v1';
 const AM_AMP_API_BASE = 'https://amp-api.music.apple.com/v1';
+
+type LibraryPlaylist = {
+  id: string;
+  attributes?: {
+    name?: string;
+    description?: { standard?: string };
+    canEdit?: boolean;
+    isPublic?: boolean;
+    artwork?: { url?: string };
+  };
+};
+
+// Apple exposes no stable, cross-account Favorite Songs ID. Never trust a rule's saved title.
+const favoriteNames = new Set([
+  'favorite songs', 'favourite songs', '喜爱的歌曲', '喜愛的歌曲', '最愛的歌曲',
+  '我喜欢的音乐', '我喜歡的音樂', 'お気に入りの曲', '좋아하는 노래',
+]);
+
+function isFavoriteSongs({ id, attributes }: LibraryPlaylist): boolean {
+  return id.startsWith('p.') && attributes?.canEdit === false && attributes.isPublic === false &&
+    favoriteNames.has(attributes.name?.trim().toLowerCase() ?? '');
+}
 
 /**
  * Apple Music returns HTTP 404 (code 40403 "No related resources found for tracks")
@@ -29,6 +52,7 @@ export interface AmRawSong {
   id: string;
   type?: string;
   attributes?: {
+    inFavorites?: boolean;
     name?: string;
     artistName?: string;
     albumName?: string;
@@ -133,6 +157,7 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
     attempt = 0,
   ): Promise<T> {
     await this.limiter.wait();
+    init.signal?.throwIfAborted();
     const { developerToken, mediaUserToken } = account.credentials;
     const cleanDevToken = developerToken.replace(/^Bearer\s+/i, '').trim();
     const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${AM_API_BASE}${pathOrUrl}`;
@@ -320,19 +345,7 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
     let nextPath: string | null = '/me/library/playlists?limit=100';
 
     while (nextPath) {
-      const res: {
-        data?: Array<{
-          id: string;
-          attributes?: {
-            name?: string;
-            description?: { standard?: string };
-            canEdit?: boolean;
-            isPublic?: boolean;
-            artwork?: { url?: string };
-          };
-        }>;
-        next?: string;
-      } = await this.request(
+      const res: { data?: LibraryPlaylist[]; next?: string } = await this.request(
         account,
         nextPath.startsWith('/v1/') ? `https://api.music.apple.com${nextPath}` : nextPath,
       );
@@ -344,7 +357,8 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
           description: item.attributes?.description?.standard,
           coverUrl: formatArtworkUrl(item.attributes?.artwork?.url),
           isPublic: item.attributes?.isPublic,
-          editable: item.attributes?.canEdit ?? true,
+          editable: item.attributes?.canEdit === true,
+          favoriteSongs: isFavoriteSongs(item),
         });
       }
       nextPath = res.next ?? null;
@@ -618,12 +632,86 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
     return [...dedup.values()];
   }
 
+  private readonly accessByAccount = new WeakMap<
+    AccountContext<AppleMusicCredentials>, Map<string, 'editable' | 'readonly' | FavoriteSync>
+  >();
+
+  async getPlaylistAccess(
+    account: AccountContext<AppleMusicCredentials>,
+    playlistId: string,
+  ): Promise<'editable' | 'readonly' | FavoriteSync> {
+    if (!playlistId.startsWith('p.')) return 'readonly';
+    const cache = this.accessByAccount.get(account) ?? new Map<string, 'editable' | 'readonly' | FavoriteSync>();
+    const cached = cache.get(playlistId);
+    if (cached) return cached;
+    const res = await this.request<{ data: LibraryPlaylist[] }>(
+      account, `/me/library/playlists/${encodeURIComponent(playlistId)}`,
+    );
+    const item = res.data.find((p) => p.id === playlistId);
+    if (!item) throw new Error('Apple Music 未返回该歌单的权限，已停止写入');
+    const access = isFavoriteSongs(item)
+      ? this.syncFavorites.bind(this, account)
+      : item.attributes?.canEdit === true ? 'editable' : 'readonly';
+    cache.set(playlistId, access);
+    this.accessByAccount.set(account, cache);
+    return access;
+  }
+
+  private async syncFavorites(
+    account: AccountContext<AppleMusicCredentials>,
+    ids: string[],
+    mayAdd?: ReadonlySet<string>,
+    signal?: AbortSignal,
+  ) {
+    const storefront = encodeURIComponent(account.credentials.storefront || account.storefront || 'cn');
+    const flags = new Map<string, boolean>();
+    const added = new Set<string>();
+    const read = async (batch: string[]) => {
+      const result = await this.request<{ data: AmRawSong[] }>(account,
+        `/catalog/${storefront}/songs?ids=${batch.join(',')}&fields[songs]=inFavorites,name&relate=library`,
+      );
+      for (const id of batch) flags.delete(id);
+      for (const song of result.data) {
+        const flag = song.attributes?.inFavorites;
+        if (batch.includes(song.id) && typeof flag === 'boolean') flags.set(song.id, flag);
+      }
+    };
+    const catalogIds = [...new Set(ids)].filter((id) => /^\d+$/.test(id));
+    for (const batch of chunkArray(catalogIds, 60)) {
+      if (signal?.aborted) break;
+      await read(batch);
+      const missing = batch.filter((id) => mayAdd?.has(id) && flags.get(id) === false);
+      if (!missing.length || signal?.aborted) continue;
+      await this.request(account, `/me/favorites?ids[songs]=${missing.join(',')}`, {
+        method: 'POST',
+        signal: signal && AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      });
+      // 202 can silently ignore individual IDs. The adapter limiter spaces successive readbacks.
+      let pending = missing;
+      for (let attempt = 0; attempt < 3 && pending.length && !signal?.aborted; attempt++) {
+        await read(pending);
+        for (const id of pending) if (flags.get(id) === true) added.add(id);
+        pending = pending.filter((id) => !added.has(id));
+      }
+    }
+    return { flags, added };
+  }
+
   async addTracks(
     account: AccountContext<AppleMusicCredentials>,
     playlistId: string,
     trackIds: string[],
   ): Promise<void> {
     if (trackIds.length === 0) return;
+
+    const access = await this.getPlaylistAccess(account, playlistId);
+    if (access === 'readonly') throw new Error('Apple Music 歌单不可编辑');
+    if (typeof access === 'function') {
+      const { flags } = await access(trackIds, new Set(trackIds));
+      const unverified = trackIds.filter((id) => flags.get(id) !== true);
+      if (unverified.length) throw new Error(`Apple Music 有 ${unverified.length} 首尚未确认收藏`);
+      return;
+    }
 
     const storefront = (account.credentials.storefront || account.storefront || 'cn').toLowerCase();
 
@@ -681,6 +769,9 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
   ): Promise<void> {
     if (trackIds.length === 0) return;
 
+    if (await this.getPlaylistAccess(account, playlistId) !== 'editable') {
+      throw new Error('Apple Music 不允许从收藏或只读歌单自动移除歌曲');
+    }
     const wanted = new Set(trackIds);
     const librarySongIds = new Set<string>();
 

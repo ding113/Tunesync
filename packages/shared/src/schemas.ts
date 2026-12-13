@@ -256,6 +256,8 @@ export type ClassifierSource = z.infer<typeof ClassifierSourceSchema>;
 export const MappingStatusSchema = z.enum([
   'SYNCED',
   'DEGRADED',
+  'PENDING_FAVORITE',
+  'PENDING_FAVORITE_DEGRADED',
   'NEEDS_REVIEW',
   'NOT_FOUND',
   'IGNORED',

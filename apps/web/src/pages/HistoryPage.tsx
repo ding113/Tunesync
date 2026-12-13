@@ -354,7 +354,8 @@ export function HistoryPage({ rules, runs, events, onClearEvents, onRefreshRuns 
   const handleExportMissingMarkdown = async () => {
     const allItems = await fetchAllFilteredForExport();
     const missing = allItems.filter(
-      (m) => m.status === 'NOT_FOUND' || m.status === 'NEEDS_REVIEW',
+      (m) => m.status === 'NOT_FOUND' || m.status === 'NEEDS_REVIEW' ||
+        m.status === 'PENDING_FAVORITE' || m.status === 'PENDING_FAVORITE_DEGRADED',
     );
     const targetList = missing.length > 0 ? missing : allItems;
     const todayStr = new Date().toLocaleDateString(locale);
@@ -548,6 +549,8 @@ export function HistoryPage({ rules, runs, events, onClearEvents, onRefreshRuns 
                   <option value="">{t('history.allStatuses')}</option>
                   <option value="SYNCED">{t('history.syncedSynced')}</option>
                   <option value="DEGRADED">{t('history.degradedDegraded')}</option>
+                  <option value="PENDING_FAVORITE">{t('badges.mapping.PENDING_FAVORITE')}</option>
+                  <option value="PENDING_FAVORITE_DEGRADED">{t('badges.mapping.PENDING_FAVORITE_DEGRADED')}</option>
                   <option value="NEEDS_REVIEW">
                     {t('history.needsReviewNeedsReview')}
                   </option>

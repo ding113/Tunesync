@@ -189,6 +189,8 @@ export function MappingStatusBadge({ status }: { status: MappingStatus }) {
   const map: Record<MappingStatus, { key: TranslationKey; tone: SemanticTone }> = {
     SYNCED: { key: 'badges.mapping.SYNCED', tone: 'success' },
     DEGRADED: { key: 'badges.mapping.DEGRADED', tone: 'warning' },
+    PENDING_FAVORITE: { key: 'badges.mapping.PENDING_FAVORITE', tone: 'warning' },
+    PENDING_FAVORITE_DEGRADED: { key: 'badges.mapping.PENDING_FAVORITE_DEGRADED', tone: 'warning' },
     NEEDS_REVIEW: { key: 'badges.mapping.NEEDS_REVIEW', tone: 'info' },
     NOT_FOUND: { key: 'badges.mapping.NOT_FOUND', tone: 'error' },
     IGNORED: { key: 'badges.mapping.IGNORED', tone: 'neutral' },
