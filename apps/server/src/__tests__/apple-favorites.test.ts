@@ -49,6 +49,7 @@ function mockApple() {
     if (method === 'POST' && pathname === '/v1/me/favorites' && searchParams.has('ids[songs]')) {
       const ids = searchParams.get('ids[songs]')!.split(',');
       posts.push(ids);
+      if (ids.length !== 1) return new Response('Please provide a single (1) id', { status: 400 });
       methods.accept(ids);
       return new Response(null, { status: 202 });
     }
@@ -146,14 +147,15 @@ describe('Apple Music Favorite Songs', () => {
       }
       f.methods.accept = (batch) => {
         for (const id of batch) f.flags.set(id, true);
-        if (f.posts.length === 2) f.methods.readError = 403;
+        if (f.posts.length === 61) f.methods.readError = 403;
       };
       await expect(f.syncService.runSyncRule('rule')).rejects.toThrow(/403/);
-      expect(f.posts.map((batch) => batch.length)).toEqual([60, 1]);
+      expect(f.posts.every((post) => post.length === 1)).toBe(true);
+      expect(f.posts.flat().sort()).toEqual([...ids].sort());
       expect(Object.values(f.statuses()).filter((s) => s === 'SYNCED')).toHaveLength(60);
       f.methods.readError = 0;
       expect(await f.syncService.runSyncRule('rule')).toMatchObject({ addedCount: 0, status: 'SUCCESS' });
-      expect(f.posts).toHaveLength(2);
+      expect(f.posts).toHaveLength(61);
       expect(f.snapshot()).toHaveLength(61);
     } finally { await f.close(); }
   });
@@ -202,7 +204,7 @@ describe('Apple Music Favorite Songs', () => {
       f.flags.set('2', false);
       f.methods.accept = () => { f.flags.set('1', true); };
       expect(await f.syncService.runSyncRule('rule')).toMatchObject({ status: 'PARTIAL', addedCount: 1 });
-      expect(f.posts).toEqual([['1', '2']]);
+      expect(f.posts).toEqual([['1'], ['2']]);
       expect(f.statuses()).toEqual({ 'spotify:1': 'SYNCED', 'spotify:2': 'PENDING_FAVORITE',
         'spotify:alias': 'PENDING_FAVORITE' });
       expect(f.snapshot()).toEqual(['1']);
@@ -210,7 +212,7 @@ describe('Apple Music Favorite Songs', () => {
       expect(await f.syncService.runSyncRule('rule')).toMatchObject({ status: 'SUCCESS', addedCount: 1 });
       expect(new Set(Object.values(f.statuses()))).toEqual(new Set(['SYNCED']));
       expect((await f.syncService.runSyncRule('rule')).addedCount).toBe(0);
-      expect(f.posts).toEqual([['1', '2'], ['2']]);
+      expect(f.posts).toEqual([['1'], ['2'], ['2']]);
     } finally { await f.close(); }
   });
 

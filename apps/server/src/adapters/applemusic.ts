@@ -681,11 +681,14 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
       if (signal?.aborted) break;
       await read(batch);
       const missing = batch.filter((id) => mayAdd?.has(id) && flags.get(id) === false);
-      if (!missing.length || signal?.aborted) continue;
-      await this.request(account, `/me/favorites?ids[songs]=${missing.join(',')}`, {
-        method: 'POST',
-        signal: signal && AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-      });
+      // Catalog reads accept a list, but POST /me/favorites rejects more than one song with HTTP 400.
+      for (const id of missing) {
+        if (signal?.aborted) break;
+        await this.request(account, `/me/favorites?ids[songs]=${id}`, {
+          method: 'POST',
+          signal: signal && AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+        });
+      }
       // 202 can silently ignore individual IDs. The adapter limiter spaces successive readbacks.
       let pending = missing;
       for (let attempt = 0; attempt < 3 && pending.length && !signal?.aborted; attempt++) {
