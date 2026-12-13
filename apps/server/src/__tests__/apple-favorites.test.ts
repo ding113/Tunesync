@@ -28,7 +28,7 @@ function mockApple() {
   const unexpected: string[] = [];
   const methods = {
     readError: 0,
-    missingLibraryId: '',
+    postError: undefined as { id: string; status: number; code: string; applied?: boolean } | undefined,
     read: (id: string) => flags.get(id),
     accept: (ids: string[]) => { for (const id of ids) flags.set(id, true); },
   };
@@ -51,8 +51,10 @@ function mockApple() {
       const ids = searchParams.get('ids[songs]')!.split(',');
       posts.push(ids);
       if (ids.length !== 1) return new Response('Please provide a single (1) id', { status: 400 });
-      if (ids[0] === methods.missingLibraryId) {
-        return Response.json({ errors: [{ code: '40400', status: '404' }] }, { status: 404 });
+      if (methods.postError && ids[0] === methods.postError.id) {
+        const { status, code, applied } = methods.postError;
+        if (applied) methods.accept(ids);
+        return Response.json({ errors: [{ code, status: String(status) }] }, { status });
       }
       methods.accept(ids);
       return new Response(null, { status: 202 });
@@ -140,7 +142,10 @@ describe('Apple Music Favorite Songs', () => {
     expect(unexpected).toEqual([]);
   });
 
-  it('leaves an unavailable song pending without interrupting the other favorites', async () => {
+  it.each([
+    { status: 404, code: '40400' },
+    { status: 500, code: '50001' },
+  ])('leaves one song pending after Apple error $code and continues with other favorites', async (error) => {
     const f = await fixture('APPEND_ONLY');
     try {
       f.getSource.mockResolvedValue([song('1'), song('2'), song('3')]);
@@ -148,14 +153,27 @@ describe('Apple Music Favorite Songs', () => {
         f.seed(id);
         f.flags.set(id, false);
       }
-      f.methods.missingLibraryId = '2';
+      f.methods.postError = { id: '2', ...error };
       expect(await f.syncService.runSyncRule('rule')).toMatchObject({ status: 'PARTIAL', addedCount: 2 });
       expect(f.statuses()).toEqual({ 'spotify:1': 'SYNCED', 'spotify:2': 'PENDING_FAVORITE', 'spotify:3': 'SYNCED' });
       expect(f.snapshot().sort()).toEqual(['1', '3']);
-      f.methods.missingLibraryId = '';
+      f.methods.postError = undefined;
       expect(await f.syncService.runSyncRule('rule')).toMatchObject({ status: 'SUCCESS', addedCount: 1 });
       expect(f.posts).toEqual([['1'], ['2'], ['3'], ['2']]);
     } finally { await f.close(); }
+  });
+
+  it('checks ambiguous writes against Apple and still stops on unrelated server errors', async () => {
+    const { methods, flags, posts } = mockApple();
+    const adapter = new AppleMusicAdapter();
+    flags.set('1', false);
+    flags.set('2', false);
+    flags.set('3', false);
+    methods.postError = { id: '1', status: 500, code: '50001', applied: true };
+    await adapter.addTracks(apple, 'p.star', ['1']);
+    methods.postError = { id: '2', status: 500, code: '50000' };
+    await expect(adapter.addTracks(apple, 'p.star', ['1', '2', '3'])).rejects.toThrow(/50000/);
+    expect(posts).toEqual([['1'], ['2']]);
   });
 
   it('preserves confirmed batches if a later batch fails, then resumes without duplicating writes', async () => {

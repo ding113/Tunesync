@@ -690,12 +690,14 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
             method: 'POST',
             signal: signal && AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
           });
-          pending.push(id);
         } catch (err) {
-          // A catalog song can exist but be unavailable in this library. Leave just that ID unconfirmed.
-          if (err instanceof Error && /HTTP 404: .*"code"\s*:\s*"40400"/.test(err.message)) continue;
-          throw err;
+          // These per-song errors can occur amid successful writes. Verify before retrying next sync.
+          if (!(err instanceof Error)) throw err;
+          const unavailable = /HTTP 404: .*"code"\s*:\s*"40400"/.test(err.message);
+          const failedWrite = /HTTP 500: .*"code"\s*:\s*"50001"/.test(err.message);
+          if (!unavailable && !failedWrite) throw err;
         }
+        pending.push(id);
       }
       // 202 can silently ignore individual IDs. The adapter limiter spaces successive readbacks.
       for (let attempt = 0; attempt < 3 && pending.length && !signal?.aborted; attempt++) {
