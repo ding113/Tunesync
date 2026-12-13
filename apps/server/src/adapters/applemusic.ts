@@ -39,6 +39,28 @@ function isFavoriteSongs({ id, attributes }: LibraryPlaylist): boolean {
     favoriteNames.has(attributes.name?.trim().toLowerCase() ?? '');
 }
 
+export const APPLE_MUSIC_FAVORITE_SONGS_PLAYLIST_ID = 'apple_music:favorite_songs';
+export const APPLE_MUSIC_LIBRARY_SONGS_PLAYLIST_ID = 'apple_music:library_songs';
+
+export function isAppleMusicFavoriteSongsId(playlistId: string): boolean {
+  const lower = playlistId.trim().toLowerCase();
+  return lower === APPLE_MUSIC_FAVORITE_SONGS_PLAYLIST_ID || lower === 'favorite_songs';
+}
+
+export function isAppleMusicLibrarySongsId(playlistId: string): boolean {
+  const lower = playlistId.trim().toLowerCase();
+  return lower === APPLE_MUSIC_LIBRARY_SONGS_PLAYLIST_ID || lower === 'library_songs';
+}
+
+export function extractAppleMusicPlaylistId(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  if (isAppleMusicFavoriteSongsId(trimmed)) return APPLE_MUSIC_FAVORITE_SONGS_PLAYLIST_ID;
+  if (isAppleMusicLibrarySongsId(trimmed)) return APPLE_MUSIC_LIBRARY_SONGS_PLAYLIST_ID;
+  const m = trimmed.match(/\/playlist\/(?:[^/]+\/)?((?:p|pl)\.[A-Za-z0-9._-]+)/i);
+  return m?.[1] ?? trimmed;
+}
+
 /**
  * Apple Music returns HTTP 404 (code 40403 "No related resources found for tracks")
  * instead of 200 { data: [] } when reading an empty playlist!
@@ -52,7 +74,6 @@ export interface AmRawSong {
   id: string;
   type?: string;
   attributes?: {
-    inFavorites?: boolean;
     name?: string;
     artistName?: string;
     albumName?: string;
@@ -64,6 +85,7 @@ export interface AmRawSong {
     artwork?: { url?: string };
     previews?: Array<{ url?: string }>;
     playParams?: { catalogId?: string; id?: string };
+    inFavorites?: boolean;
   };
   relationships?: {
     catalog?: {
@@ -342,6 +364,32 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
 
   async listUserPlaylists(account: AccountContext<AppleMusicCredentials>): Promise<PlaylistSummary[]> {
     const playlists: PlaylistSummary[] = [];
+
+    try {
+      const libProbe = await this.request<{ data?: AmRawSong[]; meta?: { total?: number } }>(
+        account,
+        '/me/library/songs?limit=1',
+      );
+      playlists.push({
+        id: APPLE_MUSIC_LIBRARY_SONGS_PLAYLIST_ID,
+        name: '资料库歌曲 (Library Songs)',
+        description: 'Apple Music 个人资料库全部歌曲',
+        ...(typeof libProbe.meta?.total === 'number' ? { trackCount: libProbe.meta.total } : {}),
+        editable: true,
+      });
+    } catch (err) {
+      if (err instanceof RateLimitError) throw err;
+      if (isAppleEmptyResourceError(err)) {
+        playlists.push({
+          id: APPLE_MUSIC_LIBRARY_SONGS_PLAYLIST_ID,
+          name: '资料库歌曲 (Library Songs)',
+          description: 'Apple Music 个人资料库全部歌曲',
+          trackCount: 0,
+          editable: true,
+        });
+      }
+    }
+
     let nextPath: string | null = '/me/library/playlists?limit=100';
 
     while (nextPath) {
@@ -364,6 +412,28 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
       nextPath = res.next ?? null;
     }
 
+    // Keep the system playlist ID used by existing rules. Only offer a virtual fallback once.
+    if (!playlists.some(p => p.favoriteSongs)) {
+      let trackCount: number | undefined;
+      try {
+        const probe = await this.request<{ meta?: { total?: number } }>(
+          account, '/me/library/songs?limit=1&filter[inFavorites]=true',
+        );
+        trackCount = probe.meta?.total;
+      } catch (err) {
+        if (err instanceof RateLimitError) throw err;
+        if (isAppleEmptyResourceError(err)) trackCount = 0;
+        else if (!(err instanceof Error && err.message.includes('HTTP 400'))) return playlists;
+      }
+      playlists.unshift({
+        id: APPLE_MUSIC_FAVORITE_SONGS_PLAYLIST_ID,
+        name: '喜爱的歌曲 (Favorite Songs)',
+        description: 'Apple Music 喜爱的歌曲（双向同步只新增，不删除）',
+        trackCount,
+        editable: true,
+        favoriteSongs: true,
+      });
+    }
     return playlists;
   }
 
@@ -452,6 +522,47 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
     const locale = account.credentials.preferredLocale || 'zh-Hans-CN';
     const storefront = account.credentials.storefront || 'us';
     const tracks: CanonicalTrack[] = [];
+
+    if (isAppleMusicFavoriteSongsId(playlistId) || isAppleMusicLibrarySongsId(playlistId)) {
+      const favoritesOnly = isAppleMusicFavoriteSongsId(playlistId);
+      let clientSideFilterFavorites = false;
+      let nextPath: string | null = favoritesOnly
+        ? `/me/library/songs?limit=100&filter[inFavorites]=true&include=catalog&l=${encodeURIComponent(locale)}`
+        : `/me/library/songs?limit=100&include=catalog&l=${encodeURIComponent(locale)}`;
+
+      while (nextPath) {
+        const url = nextPath.startsWith('/v1/')
+          ? `https://api.music.apple.com${nextPath}`
+          : nextPath;
+        let res: { data?: AmRawSong[]; next?: string };
+        try {
+          res = await this.request(account, url);
+        } catch (err) {
+          if (isAppleEmptyResourceError(err)) break;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (
+            favoritesOnly &&
+            !clientSideFilterFavorites &&
+            nextPath.includes('filter[inFavorites]') &&
+            msg.includes('HTTP 400')
+          ) {
+            clientSideFilterFavorites = true;
+            nextPath = `/me/library/songs?limit=100&extend=inFavorites&include=catalog&l=${encodeURIComponent(locale)}`;
+            continue;
+          }
+          throw err;
+        }
+        for (const raw of res.data ?? []) {
+          if (clientSideFilterFavorites && raw.attributes?.inFavorites !== true) continue;
+          const mapped = mapAmSong(raw, locale);
+          if (mapped) tracks.push(mapped);
+        }
+        nextPath = res.next ?? null;
+      }
+
+      return tracks;
+    }
+
     const isPersonalLibraryPlaylist = playlistId.startsWith('p.');
     let nextPath: string | null = isPersonalLibraryPlaylist
       ? `/me/library/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100&include=catalog&l=${encodeURIComponent(locale)}`
@@ -639,7 +750,9 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
   async getPlaylistAccess(
     account: AccountContext<AppleMusicCredentials>,
     playlistId: string,
-  ): Promise<'editable' | 'readonly' | FavoriteSync> {
+  ): Promise<'editable' | 'readonly' | 'append_only' | FavoriteSync> {
+    if (isAppleMusicFavoriteSongsId(playlistId)) return this.syncFavorites.bind(this, account);
+    if (isAppleMusicLibrarySongsId(playlistId)) return 'append_only';
     if (!playlistId.startsWith('p.')) return 'readonly';
     const cache = this.accessByAccount.get(account) ?? new Map<string, 'editable' | 'readonly' | FavoriteSync>();
     const cached = cache.get(playlistId);
@@ -727,6 +840,36 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
 
     const storefront = (account.credentials.storefront || account.storefront || 'cn').toLowerCase();
 
+    if (isAppleMusicLibrarySongsId(playlistId)) {
+      for (const batch of chunkArray(trackIds, 25)) {
+        const postBatch = async (ids: string[]) => {
+          const catalogIds = ids.filter((id) => !id.startsWith('i.'));
+          const libIds = ids.filter((id) => id.startsWith('i.'));
+          const params = new URLSearchParams();
+          if (catalogIds.length > 0) params.set('ids[songs]', catalogIds.join(','));
+          if (libIds.length > 0) params.set('ids[library-songs]', libIds.join(','));
+          if (!params.toString()) return;
+          await this.request(account, `/me/library?${params.toString()}`, {
+            method: 'POST',
+          });
+        };
+        try {
+          await postBatch(batch);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/HTTP (400|404|500)/.test(msg)) throw err;
+          const resolvedIds = await this.resolveStorefrontEquivalentIds(account, storefront, batch);
+          if (!resolvedIds || resolvedIds.length === 0) {
+            throw new Error(
+              `待写入的曲目在当前 Apple Music 账号区域（${storefront}）无版权或已下架，无法添加到「资料库」`,
+            );
+          }
+          await postBatch(resolvedIds);
+        }
+      }
+      return;
+    }
+
     for (const batch of chunkArray(trackIds, 25)) {
       try {
         await this.request(account, `/me/library/playlists/${encodeURIComponent(playlistId)}/tracks`, {
@@ -781,9 +924,15 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
   ): Promise<void> {
     if (trackIds.length === 0) return;
 
+    if (isAppleMusicLibrarySongsId(playlistId)) {
+      throw new Error(
+        'Apple Music Web API 不支持从「资料库歌曲」直接删除曲目，请改用「单向只增 (APPEND_ONLY)」模式或普通歌单',
+      );
+    }
     if (await this.getPlaylistAccess(account, playlistId) !== 'editable') {
       throw new Error('Apple Music 不允许从收藏或只读歌单自动移除歌曲');
     }
+
     const wanted = new Set(trackIds);
     const librarySongIds = new Set<string>();
 

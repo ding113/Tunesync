@@ -8,6 +8,7 @@ import {
   type DragEvent,
 } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
@@ -22,9 +23,11 @@ import {
   FileUp,
   FolderOpen,
   HardDrive,
+  Inbox,
   KeyRound,
   Link2,
   ListMusic,
+  ListVideo,
   Music2,
   Pause,
   Play,
@@ -41,6 +44,7 @@ import {
   isVideoPlatform,
   type DiscogsFolderDto,
   type DiscogsSource,
+  type InboxSummaryCountsDto,
   type MatchCandidate,
   type ParsedTransferTrack,
   type Platform,
@@ -76,7 +80,9 @@ import {
   VideoMatchOptionsPanel,
 } from '../components/VideoMatchOptionsPanel';
 import { VideoEmbedPlayer, type VideoEmbedTarget } from '../components/VideoEmbedPlayer';
+import { VideoChaptersExtractorPanel } from '../components/VideoChaptersExtractorPanel';
 import { LocalMusicFolderPanel } from '../components/LocalMusicFolderPanel';
+import { MusicInboxPanel } from '../components/MusicInboxPanel';
 import {
   AlertBanner,
   Button,
@@ -102,6 +108,11 @@ import {
 interface PlaylistTransferPageProps {
   accounts: PlatformAccountDto[];
   onNotify: (msg: string, isError?: boolean) => void;
+  initialVideoUrl?: string;
+  initialVideoNonce?: number;
+  onClearInitialVideoUrl?: () => void;
+  inboxRefreshNonce?: number;
+  onInboxCountsChange?: (counts: InboxSummaryCountsDto) => void;
 }
 
 type MainTab = 'import' | 'export' | 'local_folders';
@@ -109,6 +120,63 @@ type ImportSourceMode = 'file' | 'link' | 'discogs';
 type TargetPlaylistMode = 'existing' | 'new';
 type ExportSourceMode = 'account' | 'link' | 'parsed';
 type MatchFilter = 'ALL' | TransferMatchStatus;
+
+function detectVideoChapterUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^BV[0-9A-Za-z]{10}$/.test(trimmed)) {
+    return `https://www.bilibili.com/video/${trimmed}`;
+  }
+  const urlMatch = trimmed.match(/https?:\/\/[^\s\u3000<>"'「」『』《》【】（）()，。！？；：、]+/i);
+  const candidate = (urlMatch?.[0] ?? trimmed).replace(/[.,;:!?'"`>\]}）》】」』，。！？；：、]+$/, '');
+  if (!/^https?:\/\//i.test(candidate)) return null;
+
+  try {
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname;
+
+    // Bilibili video / multi-part / space collection (excluding favorite folders)
+    if (host === 'b23.tv' || host.endsWith('.b23.tv')) {
+      return candidate;
+    }
+    if (host.endsWith('bilibili.com')) {
+      if (/\/favlist/i.test(path) || parsed.searchParams.has('fid') || /\/ml\d+/i.test(path)) {
+        return null;
+      }
+      if (
+        /\/video\/(?:BV[0-9A-Za-z]{10}|av\d+)/i.test(path) ||
+        /\/\d+\/lists\/\d+/i.test(path) ||
+        /\/channel\/(?:collectiondetail|seriesdetail)/i.test(path)
+      ) {
+        return candidate;
+      }
+      return null;
+    }
+
+    // YouTube single video / live (without playlist list= parameter)
+    if (
+      host === 'youtube.com' ||
+      host === 'www.youtube.com' ||
+      host === 'm.youtube.com' ||
+      host === 'youtu.be'
+    ) {
+      if (parsed.searchParams.has('list')) {
+        return null;
+      }
+      if (
+        host === 'youtu.be' ||
+        (path === '/watch' && parsed.searchParams.has('v')) ||
+        /^\/live\/[A-Za-z0-9_-]{11}/i.test(path)
+      ) {
+        return candidate;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 const CORE_PLATFORMS: Platform[] = [
   'qqmusic',
@@ -263,12 +331,39 @@ function getActiveCandidate(
   return item.selectedCandidate ?? null;
 }
 
-export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPageProps) {
+export function PlaylistTransferPage({
+  accounts,
+  onNotify,
+  initialVideoUrl,
+  initialVideoNonce,
+  onClearInitialVideoUrl,
+  inboxRefreshNonce = 0,
+  onInboxCountsChange,
+}: PlaylistTransferPageProps) {
   const { t, isEn } = useI18n();
   const [activeTab, setActiveTab] = useState<MainTab>('import');
+  const [importSubView, setImportSubView] = useState<'inbox' | 'batch'>(() =>
+    initialVideoUrl ? 'batch' : 'inbox',
+  );
+  const [savingToInbox, setSavingToInbox] = useState(false);
 
   // ==================== Import Tab State ====================
-  const [importMode, setImportMode] = useState<ImportSourceMode>('file');
+  const [importMode, setImportMode] = useState<ImportSourceMode>(() =>
+    initialVideoUrl ? 'link' : 'file',
+  );
+  const [activeVideoChapterUrl, setActiveVideoChapterUrl] = useState<string | null>(
+    () => initialVideoUrl ?? null,
+  );
+
+  useEffect(() => {
+    if (initialVideoUrl) {
+      setActiveTab('import');
+      setImportSubView('batch');
+      setImportMode('link');
+      setShareLinkInput(initialVideoUrl);
+      setActiveVideoChapterUrl(initialVideoUrl);
+    }
+  }, [initialVideoUrl, initialVideoNonce]);
   const [fileName, setFileName] = useState('');
   const [fileSize, setFileSize] = useState<number | null>(null);
   const [fileContent, setFileContent] = useState('');
@@ -736,6 +831,91 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
     );
   };
 
+  const handleImmediateImportFromInbox = async (rawInput: string) => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return;
+    setActiveTab('import');
+    setImportSubView('batch');
+    const hasLink = /https?:\/\/|spotify:(?:playlist|track):|^BV[0-9A-Za-z]{10}$/i.test(trimmed);
+    if (hasLink) {
+      setImportMode('link');
+      setShareLinkInput(trimmed);
+      const detectedVideoUrl = detectVideoChapterUrl(trimmed);
+      if (detectedVideoUrl) {
+        setParseError(null);
+        setParseResult(null);
+        setMatchResult(null);
+        setCommitResult(null);
+        setActiveVideoChapterUrl(detectedVideoUrl);
+        return;
+      }
+      setActiveVideoChapterUrl(null);
+      setParsing(true);
+      setParseError(null);
+      try {
+        const res = await api.parseTransferLink(trimmed);
+        applyParseResult(res);
+        onNotify(
+          t('transfer.parsedPublicPlaylistTracks', {
+            resPlaylistName: res.playlistName,
+            tracksLength: res.tracks.length,
+          }),
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setParseError(msg);
+        onNotify(msg, true);
+      } finally {
+        setParsing(false);
+      }
+    } else {
+      setImportMode('file');
+      setFileContent(trimmed);
+      setFileFormat('txt');
+      setParsing(true);
+      setParseError(null);
+      try {
+        const res = await api.parseTransferFile({
+          content: trimmed,
+          format: 'txt',
+          textOrder: importTextOrder,
+        });
+        applyParseResult(res);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setParseError(msg);
+        onNotify(msg, true);
+      } finally {
+        setParsing(false);
+      }
+    }
+  };
+
+  const handleSaveParsedToInbox = async () => {
+    if (!parseResult || parseResult.tracks.length === 0) return;
+    const chosen = parseResult.tracks.filter((tr) => selectedParsedSet.has(tr.index));
+    const list = chosen.length > 0 ? chosen : parseResult.tracks;
+    setSavingToInbox(true);
+    try {
+      await api.captureInbox({
+        title: parseResult.playlistName,
+        sourceType: list.length === 1 ? 'single' : 'playlist',
+        sourcePlatform:
+          parseResult.detectedPlatform && parseResult.detectedPlatform !== 'discogs'
+            ? parseResult.detectedPlatform
+            : null,
+        sourceUrl: parseResult.resolvedUrl ?? null,
+        tracks: list,
+      });
+      onNotify(t('inbox.savedParsedToInboxToast', { count: list.length }));
+      setImportSubView('inbox');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setSavingToInbox(false);
+    }
+  };
+
   const handleParseShareLink = async () => {
     if (!shareLinkInput.trim()) {
       onNotify(
@@ -744,6 +924,16 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
       );
       return;
     }
+    const detectedVideoUrl = detectVideoChapterUrl(shareLinkInput);
+    if (detectedVideoUrl) {
+      setParseError(null);
+      setParseResult(null);
+      setMatchResult(null);
+      setCommitResult(null);
+      setActiveVideoChapterUrl(detectedVideoUrl);
+      return;
+    }
+    setActiveVideoChapterUrl(null);
     setParsing(true);
     setParseError(null);
     try {
@@ -1263,8 +1453,8 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
                   : 'text-slate-400 dark:text-zinc-500',
               )}
             />
-            <span>{t('transfer.importPlaylist')}</span>
-            {parseResult && (
+            <span>{t('inbox.tabCaptureImport')}</span>
+            {parseResult && importSubView === 'batch' && (
               <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded-full leading-none bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300">
                 {parseResult.tracks.length}
               </span>
@@ -1334,9 +1524,30 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
       )}
 
       {/* ====================================================================
-          TAB 1: PLAYLIST IMPORT
+          TAB 1: MUSIC INBOX & PLAYLIST IMPORT
          ==================================================================== */}
       {activeTab === 'import' && (
+        <div className="space-y-5">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <SegmentedControl<'inbox' | 'batch'>
+              value={importSubView}
+              onChange={setImportSubView}
+              options={[
+                { value: 'inbox', label: t('inbox.modeInboxTitle') },
+                { value: 'batch', label: t('inbox.modeBatchTitle') },
+              ]}
+            />
+          </div>
+
+          {importSubView === 'inbox' ? (
+            <MusicInboxPanel
+              accounts={accounts}
+              onNotify={onNotify}
+              onImmediateImport={(raw) => void handleImmediateImportFromInbox(raw)}
+              onCountsChange={onInboxCountsChange}
+              refreshNonce={inboxRefreshNonce}
+            />
+          ) : (
         <div className="space-y-6">
           {/* Step 1: Select Import Source */}
           <Card>
@@ -1386,6 +1597,9 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
                       onClick={() => {
                         setImportMode(opt.value);
                         setParseError(null);
+                        if (opt.value !== 'link') {
+                          setActiveVideoChapterUrl(null);
+                        }
                       }}
                       className={cn(
                         'p-3.5 rounded-xl border text-left flex flex-col gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
@@ -1604,8 +1818,35 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
                 </div>
               )}
 
-              {/* Share Link Mode */}
+              {/* Share Link Mode (auto-detects playlists vs Bilibili/YouTube video chapters) */}
               {importMode === 'link' && (
+                activeVideoChapterUrl ? (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-3 flex-wrap px-3.5 py-2.5 rounded-xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-900/60">
+                      <div className="flex items-center gap-2 text-xs font-medium text-blue-800 dark:text-blue-200">
+                        <ListVideo className="size-4 shrink-0" />
+                        <span>{t('transfer.videoChaptersDetectedHint')}</span>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          setActiveVideoChapterUrl(null);
+                          onClearInitialVideoUrl?.();
+                        }}
+                      >
+                        <ArrowLeft className="size-3.5" />
+                        {t('transfer.backToLinkInput')}
+                      </Button>
+                    </div>
+                    <VideoChaptersExtractorPanel
+                      accounts={accounts}
+                      initialUrl={activeVideoChapterUrl}
+                      onClearInitialUrl={onClearInitialVideoUrl}
+                      onNotify={onNotify}
+                    />
+                  </div>
+                ) : (
                 <div className="space-y-4">
                   {/* Supported Platform Badges */}
                   <div className="flex items-center gap-2 flex-wrap">
@@ -1666,6 +1907,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
                     </Button>
                   </div>
                 </div>
+                )
               )}
 
               {/* Discogs Physical Vinyl / CD Collection Mode */}
@@ -1897,7 +2139,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
                 </div>
               )}
 
-              {parseError && (
+              {parseError && !(importMode === 'link' && activeVideoChapterUrl) && (
                 <AlertBanner
                   tone="error"
                   title={t('transfer.parseFailed')}
@@ -1908,7 +2150,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
           </Card>
 
           {/* Step 2: Preview Parsed Tracks & Configure Target */}
-          {parseResult && (
+          {parseResult && !(importMode === 'link' && activeVideoChapterUrl) && (
             <div className="space-y-6">
               <Card>
                 <CardHeader
@@ -1923,6 +2165,15 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
                   description={t('transfer.selectTracksToMatch')}
                   action={
                     <div className="flex items-center gap-2 flex-wrap">
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        loading={savingToInbox}
+                        onClick={() => void handleSaveParsedToInbox()}
+                      >
+                        {!savingToInbox && <Inbox className="size-3.5" />}
+                        {t('inbox.saveParsedToInboxBtn')}
+                      </Button>
                       <Pill tone="info" mono>
                         {parseResult.detectedFormat.toUpperCase()}
                       </Pill>
@@ -2729,6 +2980,8 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
                 </Button>
               </CardFooter>
             </Card>
+          )}
+        </div>
           )}
         </div>
       )}

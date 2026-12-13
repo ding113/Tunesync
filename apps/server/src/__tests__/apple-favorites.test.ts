@@ -35,6 +35,7 @@ function mockApple() {
   vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
     const { pathname, searchParams } = new URL(input);
     const method = init.method ?? 'GET';
+    if (method === 'GET' && pathname === '/v1/me/library/songs') return Response.json({ data: [] });
     if (method === 'GET' && pathname === '/v1/me/library/playlists') return Response.json({ data: playlists });
     if (method === 'GET' && pathname.startsWith('/v1/me/library/playlists/')) {
       return Response.json({ data: playlists.filter((p) => pathname.endsWith(`/${p.id}`)) });
@@ -201,9 +202,12 @@ describe('Apple Music Favorite Songs', () => {
     } finally { await f.close(); }
   });
 
-  it.each(['spotify', 'netease'] as const)('syncs verified favorites both ways with %s without deleting or looping', async (platform) => {
+  it.each([
+    ['spotify', 'p.star'], ['netease', 'p.star'], ['spotify', 'apple_music:favorite_songs'],
+  ] as const)('syncs verified favorites both ways with %s and %s without deleting or looping', async (platform, targetPlaylistId) => {
     const f = await fixture('BIDIRECTIONAL', platform);
     try {
+      f.ctx.db.update(syncRules).set({ targetPlaylistId }).run();
       const source = (id: string) => ({ ...song(id), platform });
       const target = (id: string) => ({ ...song(id), platform: 'apple_music' as const });
       f.seed('1');

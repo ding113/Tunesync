@@ -1653,12 +1653,13 @@ export class SyncService {
     if (access === 'readonly') throw new Error('目标歌单不可编辑，已停止同步');
     const favorites = typeof access === 'function' ? access : undefined;
     // Favorite Songs supports a two-way union, never mirror or snapshot-based deletions.
-    let mode = favorites && rule.syncMode === 'MIRROR' ? 'APPEND_ONLY' : rule.syncMode;
+    let mode = access === 'append_only' || (favorites && rule.syncMode === 'MIRROR')
+      ? 'APPEND_ONLY' : rule.syncMode;
     if (mode !== 'APPEND_ONLY') {
       for (const spec of getRuleSourceSpecs(rule)) {
         const source = this.loadAccountContext(spec.accountId);
         const sourceAccess = await this.adapters.get(source.platform).getPlaylistAccess?.(source, spec.playlistId);
-        if (typeof sourceAccess === 'function' || sourceAccess === 'readonly' ||
+        if ((sourceAccess !== undefined && sourceAccess !== 'editable') ||
             (favorites && isPublicOnlyReadOnlyAccount(source))) {
           mode = 'APPEND_ONLY';
           break;
@@ -2330,7 +2331,7 @@ export class SyncService {
 
       const bidirectionalNotices: string[] = [];
       if (mode !== rule.syncMode) {
-        bidirectionalNotices.push('涉及 Apple Music 收藏或只读来源，本次仅单向追加，未执行反向同步或删除');
+        bidirectionalNotices.push('涉及 Apple Music 收藏、资料库或只读来源，本次仅单向追加，未执行反向同步或删除');
       }
 
       // Step 2.5: For BIDIRECTIONAL mode with existing SOURCE & TARGET snapshots, execute 3-way deletion diff FIRST

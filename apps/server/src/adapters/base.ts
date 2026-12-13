@@ -210,7 +210,7 @@ export interface MusicPlatformAdapter<T extends PlatformCredentials = PlatformCr
   getPlaylistAccess?(
     account: AccountContext<T>,
     playlistId: string,
-  ): Promise<'editable' | 'readonly' | FavoriteSync>;
+  ): Promise<'editable' | 'readonly' | 'append_only' | FavoriteSync>;
   getPlaylistFingerprint(account: AccountContext<T>, playlistId: string): Promise<string | null>;
   getPlaylistTracks(account: AccountContext<T>, playlistId: string): Promise<CanonicalTrack[]>;
   searchByIsrc(account: AccountContext<T>, isrcs: string[]): Promise<Map<string, CanonicalTrack[]>>;
