@@ -96,7 +96,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
     process.env.DATA_DIR ??
     path.resolve(__dirname, '../../../data');
   const ctx = createDb(dataDir, options.dbFileName ?? 'tunesync.db');
-  const adapters = options.adapters ?? new AdapterRegistry();
+  const adapters = options.adapters ?? new AdapterRegistry(undefined, dataDir);
   const authManager = new AuthManager(ctx, options.envPassword);
   const mcpSettings = new McpSettingsManager(ctx, MCP_TOOL_COUNT, {
     envToken: options.envMcpToken,

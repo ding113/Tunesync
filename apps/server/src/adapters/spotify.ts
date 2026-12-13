@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type { CanonicalTrack, DeadTrackReason, PlaylistSummary } from '@tunesync/shared';
 import {
   chunkArray,
@@ -507,6 +508,18 @@ export class SpotifyAdapter implements MusicPlatformAdapter<SpotifyCredentials> 
   // Short-lived search result cache (10 min TTL) so retries / dry-runs / duplicate queries burn 0 extra quota.
   private readonly searchCache = new Map<string, { tracks: CanonicalTrack[]; expiresAt: number }>();
 
+  constructor(private readonly cooldownFile?: string) {
+    if (!cooldownFile || !fs.existsSync(cooldownFile)) return;
+    try {
+      const saved = JSON.parse(fs.readFileSync(cooldownFile, 'utf8'));
+      for (const [id, until] of Object.entries(saved)) {
+        if (typeof until === 'number' && until > Date.now()) this.rateLimitedUntil.set(id, until);
+      }
+    } catch {
+      console.warn('Could not restore Spotify rate limits');
+    }
+  }
+
   getRateLimitRemainingSec(accountId: string): number {
     const until = this.rateLimitedUntil.get(accountId);
     if (!until) return 0;
@@ -632,7 +645,17 @@ export class SpotifyAdapter implements MusicPlatformAdapter<SpotifyCredentials> 
         await new Promise((r) => setTimeout(r, (retryAfterSec + 1) * 1000));
         return this.request<T>(account, pathOrUrl, init, retries - 1, isDevSearch);
       }
-      this.rateLimitedUntil.set(account.id, Date.now() + (retryAfterSec + 5) * 1000);
+      const until = Date.now() + (retryAfterSec + 5) * 1000;
+      this.rateLimitedUntil.set(account.id, Math.max(until, this.rateLimitedUntil.get(account.id) ?? 0));
+      if (this.cooldownFile) {
+        try {
+          const tmp = `${this.cooldownFile}.tmp`;
+          fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.rateLimitedUntil)), { mode: 0o600 });
+          fs.renameSync(tmp, this.cooldownFile);
+        } catch {
+          console.warn('Could not save Spotify rate limits, keeping them in memory');
+        }
+      }
       const waitText =
         retryAfterSec >= 120
           ? `约 ${Math.ceil(retryAfterSec / 60)} 分钟`

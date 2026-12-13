@@ -2329,7 +2329,10 @@ describe('End-to-End Fastify Server & APPEND_ONLY Sync Engine', () => {
   });
 
   it('caches Spotify playlist tracks by snapshot_id, caches searches, enforces 429 cooldown gate, and skips target reads on unchanged scheduled polls', async () => {
-    const adapter = new SpotifyAdapter();
+    const cooldownDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunesync-cooldown-'));
+    tempDirs.push(cooldownDir);
+    const cooldownFile = path.join(cooldownDir, 'spotify-cooldowns.json');
+    const adapter = new SpotifyAdapter(cooldownFile);
     const account: AccountContext<SpotifyCredentials> = {
       id: 'sp-quota-test',
       platform: 'spotify',
@@ -2445,6 +2448,17 @@ describe('End-to-End Fastify Server & APPEND_ONLY Sync Engine', () => {
 
       await expect(adapter.getPlaylistFingerprint(account, 'pl-1')).rejects.toThrow(RateLimitError);
       expect(callsAfter429).toBe(1); // Did NOT hit Spotify again during cooldown!
+      const restarted = new SpotifyAdapter(cooldownFile);
+      expect(restarted.getRateLimitRemainingSec('other-account')).toBe(0);
+      await expect(restarted.getPlaylistFingerprint(account, 'pl-1')).rejects.toThrow(RateLimitError);
+      expect(callsAfter429).toBe(1);
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1810_000);
+      try {
+        expect(restarted.getRateLimitRemainingSec(account.id)).toBe(0);
+        expect(new SpotifyAdapter(cooldownFile).getRateLimitRemainingSec(account.id)).toBe(0);
+      } finally {
+        now.mockRestore();
+      }
     } finally {
       globalThis.fetch = origFetch;
     }

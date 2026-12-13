@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { Platform } from '@tunesync/shared';
 import type { MusicPlatformAdapter, PlatformCredentials } from './base.js';
 import { QQMusicAdapter } from './qqmusic.js';
@@ -35,11 +36,13 @@ export class AdapterRegistry {
 
   constructor(
     overrides?: Partial<Record<Platform, MusicPlatformAdapter<PlatformCredentials>>>,
+    dataDir?: string,
   ) {
+    const cooldownFile = dataDir && path.join(dataDir, 'spotify-cooldowns.json');
     this.adapters = {
       qqmusic: (overrides?.qqmusic ?? new QQMusicAdapter()) as MusicPlatformAdapter<PlatformCredentials>,
       netease: (overrides?.netease ?? new NetEaseAdapter()) as MusicPlatformAdapter<PlatformCredentials>,
-      spotify: (overrides?.spotify ?? new SpotifyAdapter()) as MusicPlatformAdapter<PlatformCredentials>,
+      spotify: (overrides?.spotify ?? new SpotifyAdapter(cooldownFile)) as MusicPlatformAdapter<PlatformCredentials>,
       apple_music: (overrides?.apple_music ?? new AppleMusicAdapter()) as MusicPlatformAdapter<PlatformCredentials>,
       youtube_music: (overrides?.youtube_music ?? new YouTubeMusicAdapter()) as MusicPlatformAdapter<PlatformCredentials>,
       tidal: (overrides?.tidal ?? new TidalAdapter()) as MusicPlatformAdapter<PlatformCredentials>,
