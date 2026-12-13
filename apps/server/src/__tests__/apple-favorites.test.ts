@@ -69,10 +69,10 @@ function song(id: string): CanonicalTrack {
   return { platform: 'spotify', trackId: id, title: `Song ${id}`, artists: ['Test Band'], durationMs: 200_000 };
 }
 
-async function fixture(mode = 'BIDIRECTIONAL') {
+async function fixture(mode = 'BIDIRECTIONAL', sourcePlatform: 'spotify' | 'netease' = 'spotify') {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunesync-favorites-'));
   const adapters = new AdapterRegistry();
-  const source = adapters.get('spotify');
+  const source = adapters.get(sourcePlatform);
   const target = adapters.get('apple_music');
   const { app, syncService, ctx } = await buildServer({ dataDir, enableScheduler: false, adapters });
   const api = mockApple();
@@ -81,20 +81,21 @@ async function fixture(mode = 'BIDIRECTIONAL') {
   const remove = vi.fn(async () => {});
   source.removeTracks = remove;
   const reverse = vi.spyOn(source, 'addTracks').mockResolvedValue();
+  const reverseFind = vi.spyOn(source, 'searchTracks').mockResolvedValue([]);
   const find = vi.spyOn(target, 'searchTracks').mockResolvedValue([]);
-  for (const platform of ['apple_music', 'spotify']) {
+  for (const platform of ['apple_music', sourcePlatform]) {
     ctx.db.insert(platformAccounts).values({
       id: platform, platform, displayName: platform, createdAt: 1,
       credentialsEncrypted: encryptJson(platform === 'apple_music' ? credentials : {}, dataDir),
     }).run();
   }
   ctx.db.insert(syncRules).values({
-    id: 'rule', name: 'Rule', createdAt: 1, sourceAccountId: 'spotify', sourcePlaylistId: 'src',
+    id: 'rule', name: 'Rule', createdAt: 1, sourceAccountId: sourcePlatform, sourcePlaylistId: 'src',
     targetAccountId: 'apple_music', targetPlaylistId: 'p.star', syncMode: mode, excludeKeywords: 'excluded',
   }).run();
   function seed(id: string, status = 'SYNCED') {
     ctx.db.insert(syncTrackMappings).values({
-      id, ruleId: 'rule', sourceTrackKey: `spotify:${id}`, targetTrackKey: `apple_music:${id}`,
+      id, ruleId: 'rule', sourceTrackKey: `${sourcePlatform}:${id}`, targetTrackKey: `apple_music:${id}`,
       status, lastSyncedAt: 1,
     }).run();
   }
@@ -107,7 +108,7 @@ async function fixture(mode = 'BIDIRECTIONAL') {
     fs.rmSync(dataDir, { recursive: true, force: true });
     expect(api.unexpected).toEqual([]);
   };
-  return { ...api, app, ctx, syncService, getSource, getTarget, remove, reverse, find, seed, statuses, snapshot, close };
+  return { ...api, app, ctx, syncService, getSource, getTarget, remove, reverse, reverseFind, find, seed, statuses, snapshot, close };
 }
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -200,8 +201,101 @@ describe('Apple Music Favorite Songs', () => {
     } finally { await f.close(); }
   });
 
-  it('repairs eligible historical pairs without reverse writes or snapshot-based deletion', async () => {
+  it.each(['spotify', 'netease'] as const)('syncs verified favorites both ways with %s without deleting or looping', async (platform) => {
+    const f = await fixture('BIDIRECTIONAL', platform);
+    try {
+      const source = (id: string) => ({ ...song(id), platform });
+      const target = (id: string) => ({ ...song(id), platform: 'apple_music' as const });
+      f.seed('1');
+      f.getSource.mockResolvedValue([source('1')]);
+      f.getTarget.mockResolvedValue([target('2'), target('2'), target('3'), target('4')]);
+      f.flags.set('1', false);
+      f.flags.set('2', true);
+      f.flags.set('3', false);
+      f.reverseFind.mockResolvedValue([source('2')]);
+      for (const side of ['SOURCE', 'TARGET']) {
+        f.ctx.db.insert(playlistSnapshots).values({ id: side, ruleId: 'rule', side,
+          capturedAt: 1, fingerprint: 'old', trackIdsJson: '["1"]' }).run();
+      }
+      const preview = await f.syncService.runDryPreview('rule');
+      expect(preview.summary.toRemove).toBe(0);
+      expect(preview.items.map(i => i.sourceTrack.trackId)).toEqual(['1', '2']);
+      expect(f.posts).toEqual([]);
+      expect(f.reverse).not.toHaveBeenCalled();
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ addedCount: 2, removedCount: 0 });
+      expect(f.posts).toEqual([['1']]);
+      expect(f.reverse).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ platform }), 'src', ['2']);
+      expect(f.statuses()).toEqual({ [`${platform}:1`]: 'SYNCED', [`${platform}:2`]: 'SYNCED' });
+      f.getSource.mockResolvedValue([source('1'), source('2')]);
+      f.getTarget.mockResolvedValue([target('1'), target('2')]);
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ addedCount: 0, removedCount: 0 });
+      expect(f.reverse).toHaveBeenCalledTimes(1);
+      expect(f.remove).not.toHaveBeenCalled();
+      expect(f.find).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+  });
+
+  it('retries a rejected reverse favorite without saving a false success', async () => {
     const f = await fixture();
+    try {
+      f.getTarget.mockResolvedValue([{ ...song('2'), platform: 'apple_music' }]);
+      f.flags.set('2', true);
+      f.reverseFind.mockResolvedValue([song('2')]);
+      f.reverse.mockRejectedValueOnce(new Error('write denied'));
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ status: 'PARTIAL', addedCount: 0 });
+      expect(f.statuses()).toEqual({});
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ addedCount: 1, removedCount: 0 });
+      expect(f.reverse).toHaveBeenCalledTimes(2);
+      expect(f.statuses()).toEqual({ 'spotify:2': 'SYNCED' });
+    } finally { await f.close(); }
+  });
+
+  it.each(['SYNCED', 'IGNORED', 'NEEDS_REVIEW'])('protects %s sources from a second Apple version', async (status) => {
+    const f = await fixture();
+    try {
+      f.seed('1', status);
+      f.getTarget.mockResolvedValue([{ ...song('1'), platform: 'apple_music', trackId: '2' }]);
+      f.flags.set('1', true);
+      f.flags.set('2', true);
+      f.reverseFind.mockResolvedValue([song('1')]);
+      expect((await f.syncService.runDryPreview('rule')).items).toEqual([]);
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ addedCount: 0, removedCount: 0 });
+      expect(f.reverseFind).toHaveBeenCalled();
+      expect(f.reverse).not.toHaveBeenCalled();
+      expect(f.ctx.db.select().from(syncTrackMappings).all()).toMatchObject([
+        { status, sourceTrackKey: 'spotify:1', targetTrackKey: 'apple_music:1' },
+      ]);
+    } finally { await f.close(); }
+  });
+
+  it('bounds new matches in each direction without losing historical or deferred work', async () => {
+    const f = await fixture();
+    try {
+      const target = (id: string) => ({ ...song(id), platform: 'apple_music' as const });
+      f.seed('1');
+      f.getSource.mockResolvedValue([song('1'), song('2'), song('3')]);
+      f.getTarget.mockResolvedValue([target('4'), target('5')]);
+      for (const id of ['1', '2', '3', '4', '5']) f.flags.set(id, Number(id) > 3);
+      f.find.mockResolvedValueOnce([target('2')]).mockResolvedValue([target('3')]);
+      f.reverseFind.mockResolvedValueOnce([song('4')]).mockResolvedValue([song('5')]);
+      const batch = (favoriteBatchSize: number) => f.app.inject({
+        method: 'POST', url: '/api/rules/rule/sync', payload: { favoriteBatchSize },
+      });
+      expect((await batch(0)).statusCode).toBe(400);
+      expect((await batch(1)).json()).toMatchObject({ status: 'PARTIAL', addedCount: 2, removedCount: 0 });
+      expect(f.posts).toEqual([['2']]);
+      expect(f.reverse).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'src', ['4']);
+      expect(f.ctx.db.select().from(playlistSnapshots).all()).toEqual([]);
+      f.getSource.mockResolvedValue([song('1'), song('2'), song('3'), song('4')]);
+      expect(await f.syncService.runSyncRule('rule')).toMatchObject({ addedCount: 3, removedCount: 0 });
+      expect(f.posts).toEqual([['2'], ['1'], ['3']]);
+      expect(f.reverse).toHaveBeenLastCalledWith(expect.anything(), 'src', ['5']);
+      expect(f.snapshot().sort()).toEqual(['1', '2', '3', '4', '5']);
+    } finally { await f.close(); }
+  });
+
+  it('repairs eligible historical pairs without reverse writes or snapshot-based deletion in mirror mode', async () => {
+    const f = await fixture('MIRROR');
     try {
       f.getSource.mockResolvedValue([song('1'), song('2'), song('3'), { ...song('5'), title: 'Excluded' }, song('6')]);
       f.getTarget.mockResolvedValue([{ ...song('9'), platform: 'apple_music' }]);

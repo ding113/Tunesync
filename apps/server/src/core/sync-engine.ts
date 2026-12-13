@@ -108,6 +108,12 @@ function favoriteMappingId(m: typeof syncTrackMappings.$inferSelect) {
   }
 }
 
+function protectedFavoriteSources(mappings: Array<typeof syncTrackMappings.$inferSelect>) {
+  return new Set(mappings
+    .filter(m => m.direction !== 'REVERSE' && m.status !== 'NOT_FOUND')
+    .map(m => m.sourceTrackKey));
+}
+
 export function makeTrackCacheKey(platform: Platform, trackId: string): string {
   return `${platform}:${trackId}`;
 }
@@ -1646,13 +1652,14 @@ export class SyncService {
     const access = await this.adapters.get(target.platform).getPlaylistAccess?.(target, rule.targetPlaylistId);
     if (access === 'readonly') throw new Error('目标歌单不可编辑，已停止同步');
     const favorites = typeof access === 'function' ? access : undefined;
-    // Protect both sides before evaluating old snapshots, including rules saved before this policy.
-    let mode = favorites ? 'APPEND_ONLY' : rule.syncMode;
+    // Favorite Songs supports a two-way union, never mirror or snapshot-based deletions.
+    let mode = favorites && rule.syncMode === 'MIRROR' ? 'APPEND_ONLY' : rule.syncMode;
     if (mode !== 'APPEND_ONLY') {
       for (const spec of getRuleSourceSpecs(rule)) {
         const source = this.loadAccountContext(spec.accountId);
         const sourceAccess = await this.adapters.get(source.platform).getPlaylistAccess?.(source, spec.playlistId);
-        if (typeof sourceAccess === 'function' || sourceAccess === 'readonly') {
+        if (typeof sourceAccess === 'function' || sourceAccess === 'readonly' ||
+            (favorites && isPublicOnlyReadOnlyAccount(source))) {
           mode = 'APPEND_ONLY';
           break;
         }
@@ -1939,7 +1946,7 @@ export class SyncService {
         .from(playlistSnapshots)
         .where(and(eq(playlistSnapshots.ruleId, rule.id), eq(playlistSnapshots.side, 'TARGET')))
         .get();
-      if (prevSrcSnap && prevDstSnap) {
+      if (!favorites && prevSrcSnap && prevDstSnap) {
         const biPreview = this.computeBidirectionalRemovals({
           sourceTracks,
           targetTracks: existingTargetTracks,
@@ -1960,13 +1967,16 @@ export class SyncService {
         else if (m.targetTrackKey) mappedTargetKeys.add(m.targetTrackKey);
       }
       const existingSourceIds = new Set(sourceTracks.map((t) => t.trackId));
-      const reverseCandidates = existingTargetTracks
+      const reverseCandidates = [...new Map(existingTargetTracks.map(t => [t.trackId, t])).values()]
         .filter(
           (t) =>
             !mappedTargetKeys.has(makeTrackCacheKey(t.platform, t.trackId)) &&
             !this.getRuleFilterSkipReason(t, rule),
         )
         .slice(0, Math.max(0, maxTracks - items.length));
+      const reverseFlags = favorites && reverseCandidates.length
+        ? (await favorites(reverseCandidates.map(t => t.trackId))).flags : undefined;
+      const protectedSources = favorites && protectedFavoriteSources(existingMappings);
 
       const reversePrematchEnricher = this.shouldUseFreePrematch(sourceAccount)
         ? prematchFreeMetadata
@@ -1974,6 +1984,7 @@ export class SyncService {
       const reverseIsrcLookup = this.makeCachedIsrcLookup(sourceAccount.platform);
 
       for (const bTrack of reverseCandidates) {
+        if (reverseFlags && reverseFlags.get(bTrack.trackId) !== true) continue;
         const outcome = await matchTrackAcrossPlatforms({
           sourceTrack: bTrack,
           targetAdapter: sourceAdapter,
@@ -1989,6 +2000,13 @@ export class SyncService {
           lookupCachedTargetByIsrc: reverseIsrcLookup,
           videoOptions: ruleVideoOptions,
         });
+        if (protectedSources && outcome.selectedCandidate &&
+            (outcome.status === 'SYNCED' || outcome.status === 'DEGRADED')) {
+          const candidate = outcome.selectedCandidate.track;
+          const key = makeTrackCacheKey(candidate.platform, candidate.trackId);
+          if (protectedSources.has(key)) continue;
+          protectedSources.add(key);
+        }
         const alreadyInSource = Boolean(
           outcome.selectedCandidate && existingSourceIds.has(outcome.selectedCandidate.track.trackId),
         );
@@ -2036,6 +2054,7 @@ export class SyncService {
     ruleId: string,
     options: {
       force?: boolean;
+      favoriteBatchSize?: number;
       prefetchedSourceTracks?: CanonicalTrack[];
       prefetchedSourceMap?: Map<string, CanonicalTrack[]>;
     } = {},
@@ -2140,6 +2159,10 @@ export class SyncService {
       const aiSettings = this.getAiSettings();
       const policy = rule.versionPolicy as VersionPolicy;
       const { mode, favorites } = await this.resolveSyncAccess(rule, targetAccount);
+      const { favoriteBatchSize } = options;
+      if (favoriteBatchSize !== undefined && (!favorites || mode !== 'BIDIRECTIONAL')) {
+        throw new Error('分批同步仅适用于双向 Apple Music 收藏规则');
+      }
 
       // Step 1: Fast fingerprint check for Spotify (saves pulling all tracks when unchanged; skipped for BIDIRECTIONAL since Target may have changed)
       const prevSnap = this.ctx.db
@@ -2312,7 +2335,7 @@ export class SyncService {
 
       // Step 2.5: For BIDIRECTIONAL mode with existing SOURCE & TARGET snapshots, execute 3-way deletion diff FIRST
       // (doing deletions before additions prevents a track deleted on B from being re-added by A->B!)
-      if (mode === 'BIDIRECTIONAL' && prevSnap && prevTargetSnap) {
+      if (!favorites && mode === 'BIDIRECTIONAL' && prevSnap && prevTargetSnap) {
         const biDiff = this.computeBidirectionalRemovals({
           sourceTracks,
           targetTracks: existingTargetTracks,
@@ -2498,7 +2521,11 @@ export class SyncService {
       }
 
       let pendingFavorites = 0;
-      if (favorites && existingMappings.length) {
+      // A bounded run only matches new tracks. Leave historical repairs and snapshots to a full run.
+      if (favoriteBatchSize) {
+        pendingTracks.splice(favoriteBatchSize);
+        bidirectionalNotices.push(`本轮仅双向各匹配最多 ${favoriteBatchSize} 首新曲目，完整同步将在下轮继续`);
+      } else if (favorites && existingMappings.length) {
         syncEventBus.emit({
           type: 'track_processed', ruleId, runId, timestamp: Date.now(),
           message: `正在核对 Apple Music 历史收藏（${eligibleSources.size} 条有效来源）`,
@@ -3268,6 +3295,7 @@ export class SyncService {
             .from(syncTrackMappings)
             .where(eq(syncTrackMappings.ruleId, rule.id))
             .all();
+          const protectedSources = favorites && protectedFavoriteSources(latestMappings);
           const mappedTargetKeys = new Set<string>();
           const reverseMappingByBKey = new Map<string, typeof syncTrackMappings.$inferSelect>();
           for (const m of latestMappings) {
@@ -3285,6 +3313,7 @@ export class SyncService {
             if (mappedTargetKeys.has(bKey)) {
               continue;
             }
+            mappedTargetKeys.add(bKey);
             const prevRev = reverseMappingByBKey.get(bKey);
             if (prevRev) {
               if (
@@ -3311,6 +3340,7 @@ export class SyncService {
               continue;
             }
             pendingReverseTracks.push(bTrack);
+            if (pendingReverseTracks.length === favoriteBatchSize) break;
           }
 
           if (pendingReverseTracks.length > 0) {
@@ -3365,6 +3395,7 @@ export class SyncService {
             };
 
             let revConsecutiveErrors = 0;
+            let reverseFlags: Map<string, boolean> | undefined;
             for (let i = 0; i < pendingReverseTracks.length; i++) {
               if (abortController.signal.aborted) {
                 try {
@@ -3377,6 +3408,15 @@ export class SyncService {
               }
 
               const bTrack = pendingReverseTracks[i]!;
+              // The generated playlist can lag behind unfavorites. Only copy explicit current favorites.
+              if (favorites && i % 60 === 0) {
+                const ids = pendingReverseTracks.slice(i, i + 60).map(t => t.trackId);
+                reverseFlags = (await favorites(ids, undefined, abortController.signal)).flags;
+              }
+              if (reverseFlags && reverseFlags.get(bTrack.trackId) !== true) {
+                skippedCount++;
+                continue;
+              }
               let outcome;
               try {
                 outcome = await matchTrackAcrossPlatforms({
@@ -3444,13 +3484,36 @@ export class SyncService {
                 outcome.selectedCandidate
               ) {
                 const aTrack = outcome.selectedCandidate.track;
-                const aKey = this.upsertTrackCache(aTrack);
+                const aKey = makeTrackCacheKey(aTrack.platform, aTrack.trackId);
+                if (protectedSources?.has(aKey)) {
+                  skippedCount++;
+                  continue;
+                }
+                this.upsertTrackCache(aTrack);
 
-                if (!existingSourceIds.has(aTrack.trackId)) {
-                  toWriteSourceIds.push(aTrack.trackId);
+                const needsSourceWrite = !existingSourceIds.has(aTrack.trackId);
+                if (needsSourceWrite) {
+                  if (favorites) {
+                    // A rejected write must leave the Apple song eligible for the next run.
+                    if (abortController.signal.aborted) {
+                      stopNotice = '已由用户手动停止';
+                      break;
+                    }
+                    try {
+                      await sourceAdapter.addTracks(sourceAccount, rule.sourcePlaylistId, [aTrack.trackId]);
+                      flushedWriteCount++;
+                    } catch (err) {
+                      const message = err instanceof Error ? err.message : String(err);
+                      stopNotice = `反向写入失败（${message}），未确认曲目将在下次同步重试`;
+                      break;
+                    }
+                  } else {
+                    toWriteSourceIds.push(aTrack.trackId);
+                  }
                   addedToSourceIds.push(aTrack.trackId);
                   existingSourceIds.add(aTrack.trackId);
                 }
+                protectedSources?.add(aKey);
 
                 // Clear any previous unmatched REVERSE row for bKey before saving canonical FORWARD pair (A, B)
                 if (prevRev) {
@@ -3491,8 +3554,8 @@ export class SyncService {
                   })
                   .run();
 
+                if (needsSourceWrite) addedCount++;
                 if (outcome.status === 'DEGRADED') {
-                  addedCount++;
                   degradedCount++;
                   if (rule.reviewOnVersionFallback) {
                     const savedRow = this.ctx.db
@@ -3514,8 +3577,6 @@ export class SyncService {
                       );
                     }
                   }
-                } else {
-                  addedCount++;
                 }
               } else {
                 // Unmatched reverse track -> save with direction='REVERSE' so Review Queue knows to write to Side A!
@@ -3612,7 +3673,7 @@ export class SyncService {
       }
 
       // Step 6: Persist latest SOURCE (and TARGET for BIDIRECTIONAL) snapshots when run completes cleanly
-      if (!stopNotice && trackErrorCount === 0) {
+      if (!favoriteBatchSize && !stopNotice && trackErrorCount === 0) {
         const snapTime = Date.now();
         const finalSourceTrackIds = isMultiSource
           ? [...new Set(sourceTracks.map((t) => makeTrackCacheKey(t.platform, t.trackId)))]

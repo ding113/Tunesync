@@ -829,9 +829,12 @@ export function registerRuleRoutes(
   app.post('/api/rules/:id/sync', async (req, reply) => {
     const { id } = req.params as { id: string };
     if (!findOwnedRule(id)) return reply.code(404).send({ error: '规则不存在' });
-    const { force } = (req.body as { force?: boolean } | undefined) ?? {};
+    const { force, favoriteBatchSize } = (req.body as { force?: boolean; favoriteBatchSize?: number } | undefined) ?? {};
+    if (favoriteBatchSize !== undefined && (!Number.isSafeInteger(favoriteBatchSize) || favoriteBatchSize < 1)) {
+      return reply.code(400).send({ error: '收藏同步批次大小必须为正整数' });
+    }
     return runMaybeAsync(req, reply, `sync:${id}`, () =>
-      syncService.runSyncRule(id, { force: Boolean(force) }),
+      syncService.runSyncRule(id, { force: Boolean(force), favoriteBatchSize }),
     );
   });
 
