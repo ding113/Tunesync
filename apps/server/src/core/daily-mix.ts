@@ -25,7 +25,6 @@ import {
   dailyMixConfigs,
   dailyMixSources,
   platformAccounts,
-  syncRules,
   type DbContext,
 } from '../db/index.js';
 import type { AdapterRegistry } from '../adapters/index.js';
@@ -516,27 +515,22 @@ export class DailyMixService {
     const byIsrc = new Map<string, Set<Platform>>();
     const byTitleArtist = new Map<string, Set<Platform>>();
 
-    const userRuleIds = this.ctx.db
-      .select({ id: syncRules.id })
-      .from(syncRules)
-      .where(eq(syncRules.userId, userId))
-      .all()
-      .map((r) => r.id);
-
-    if (userRuleIds.length === 0) return { byIsrc, byTitleArtist };
-
-    const placeholders = userRuleIds.map(() => '?').join(',');
     const rows = this.ctx.sqlite
       .prepare(
-        `SELECT DISTINCT t.platform, t.title, t.artists_json, t.isrc
+        `WITH owned AS (
+           SELECT m.source_track_key, m.target_track_key
+           FROM sync_track_mappings m JOIN sync_rules r ON r.id = m.rule_id
+           WHERE r.user_id = ?
+         )
+         SELECT DISTINCT t.platform, t.title, t.artists_json, t.isrc
          FROM track_catalog_cache t
-         WHERE EXISTS (
-           SELECT 1 FROM sync_track_mappings m
-           WHERE m.rule_id IN (${placeholders})
-             AND (m.source_track_key = t.cache_key OR m.target_track_key = t.cache_key)
+         WHERE t.cache_key IN (
+           SELECT source_track_key FROM owned
+           UNION ALL
+           SELECT target_track_key FROM owned
          )`,
       )
-      .all(...userRuleIds) as Array<{
+      .all(userId) as Array<{
       platform: Platform;
       title: string;
       artists_json: string;
@@ -860,7 +854,7 @@ export class DailyMixService {
       }
     }
 
-    const savedIndex = this.buildSavedPlatformsIndex(userId);
+    const savedIndex = aggregationInputs.length ? this.buildSavedPlatformsIndex(userId) : undefined;
     const agg = aggregateDailyMixSources(aggregationInputs, savedIndex);
 
     // Distinct available dates for history picker

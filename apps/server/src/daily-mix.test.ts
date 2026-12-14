@@ -224,6 +224,35 @@ describe('Daily Mix Aggregator & Overlap Engine', () => {
     expect(formatDateKeyInTimezone(instant, 'America/Los_Angeles')).toBe('2026-05-01');
   });
 
+  it('marks saved platforms from both sides of the current user’s mappings only', async () => {
+    const bundle = await createTestBundle();
+    insertAccount(bundle, 'ne', 'netease', 'NE');
+    insertAccount(bundle, 'qq', 'qqmusic', 'QQ');
+    insertAccount(bundle, 'sp', 'spotify', 'Spotify', 'other');
+    bundle.ctx.sqlite.exec(`
+      INSERT INTO sync_rules (id, user_id, name, source_account_id, source_playlist_id,
+                              target_account_id, target_playlist_id, created_at) VALUES
+        ('mine', 'default', 'NE to QQ', 'ne', 'a', 'qq', 'b', 1),
+        ('theirs', 'other', 'Spotify', 'sp', 'c', 'sp', 'd', 1);
+      INSERT INTO track_catalog_cache (cache_key, platform, track_id, title, artists_json, updated_at) VALUES
+        ('netease:1', 'netease', '1', 'Song', '["Artist"]', 1),
+        ('qqmusic:2', 'qqmusic', '2', 'Song', '["Artist"]', 1),
+        ('spotify:3', 'spotify', '3', 'Song', '["Artist"]', 1);
+      INSERT INTO sync_track_mappings (id, rule_id, source_track_key, target_track_key, status, last_synced_at) VALUES
+        ('a', 'mine', 'netease:1', 'qqmusic:2', 'SYNCED', 1),
+        ('b', 'theirs', 'spotify:3', NULL, 'NOT_FOUND', 1);
+    `);
+    bundle.ctx.sqlite.prepare(`
+      INSERT INTO daily_mix_sources (id, user_id, date_key, platform, account_id, account_name,
+                                     playlist_id, tracks_json, track_count, last_attempt_at)
+      VALUES ('mix', 'default', '2026-05-01', 'netease', 'ne', 'NE', 'daily', ?, 1, 1)
+    `).run(JSON.stringify([makeTrack('netease', '1', 'Song', ['Artist'])]));
+
+    const res = await bundle.app.inject({ method: 'GET', url: '/api/daily-mix?date=2026-05-01' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().groups[0].savedPlatforms.sort()).toEqual(['netease', 'qqmusic']);
+  });
+
   it('handles partial source failure honestly, recovers on retry, supports direct+cross match, and blocks commit on pre-read failure', async () => {
     let qqShouldFail = true;
     let targetPlaylistReadShouldFail = false;
