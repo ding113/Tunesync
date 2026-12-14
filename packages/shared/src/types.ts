@@ -1992,3 +1992,436 @@ export interface InboxCommitResultDto {
   message: string;
   updatedTrackIds: string[];
 }
+
+// Cross-Platform Daily Mix Aggregator & Overlap Radar
+export type DailyMixPlatform = 'netease' | 'qqmusic';
+
+export interface DailyMixSourceBindingDto {
+  platform: DailyMixPlatform;
+  accountId: string;
+}
+
+export interface DailyMixConfigDto {
+  enabled: boolean;
+  scheduleTime: string; // HH:mm
+  timezone: string; // IANA timezone, e.g. 'Asia/Shanghai'
+  sources: DailyMixSourceBindingDto[];
+  nextRunAt: number | null;
+  updatedAt: number;
+}
+
+export interface DailyMixSourceStatusDto {
+  platform: DailyMixPlatform;
+  accountId: string;
+  accountName: string;
+  playlistId: string;
+  status: 'SUCCESS' | 'FAILED' | 'NOT_FETCHED';
+  trackCount: number;
+  lastSuccessAt: number | null;
+  lastAttemptAt: number | null;
+  lastError: string | null;
+}
+
+export interface DailyMixOccurrenceDto {
+  platform: DailyMixPlatform;
+  accountId: string;
+  accountName: string;
+  rank: number; // 1-based original rank
+  track: CanonicalTrack;
+  versionType: TrackVersionType;
+}
+
+export interface DailyMixGroupDto {
+  groupKey: string;
+  title: string;
+  artists: string[];
+  album?: string;
+  durationMs?: number;
+  isrc?: string;
+  coverUrl?: string;
+  previewUrl?: string;
+  versionType: TrackVersionType;
+  platformCount: number;
+  isOverlap: boolean;
+  bestRank: number;
+  matchReason?: string | null;
+  occurrences: DailyMixOccurrenceDto[];
+  savedPlatforms: Platform[];
+}
+
+export interface DailyMixDateSummaryDto {
+  dateKey: string;
+  sourceCount: number;
+  totalTracks: number;
+}
+
+export interface DailyMixViewDto {
+  dateKey: string;
+  todayDateKey: string;
+  configuredSourcesCount: number;
+  successfulSourcesCount: number;
+  comparable: boolean;
+  interleavedZeroOverlap: boolean;
+  sources: DailyMixSourceStatusDto[];
+  summary: {
+    totalGroups: number;
+    overlapCount: number;
+    byPlatform: Partial<Record<DailyMixPlatform, number>>;
+  };
+  groups: DailyMixGroupDto[];
+  availableDates: DailyMixDateSummaryDto[];
+}
+
+export interface DailyMixMatchItemDto extends TransferMatchItemDto {
+  groupKey: string;
+}
+
+export interface DailyMixMatchResultDto {
+  targetAccountId: string;
+  targetPlatform: Platform;
+  targetPlaylistId: string | null;
+  aiMode?: TransferMatchResultDto['aiMode'];
+  summary: {
+    total: number;
+    matched: number;
+    alreadyExists: number;
+    needsReview: number;
+    notFound: number;
+  };
+  items: DailyMixMatchItemDto[];
+}
+
+export interface DailyMixCommitResultDto {
+  targetAccountId: string;
+  targetPlatform: Platform;
+  targetPlaylistId: string;
+  targetPlaylistName: string;
+  addedCount: number;
+  skippedExistingCount: number;
+  createdPlaylist: boolean;
+  message: string;
+}
+
+// ---------------------------------------------------------------------------
+// Music Home (Dashboard Redesign: Passport, Daily Liner Notes, Today Pulse, Time Capsule)
+// ---------------------------------------------------------------------------
+
+export interface DashboardMosaicCoverDto {
+  key: string;
+  title: string;
+  artists: string[];
+  album?: string;
+  coverUrl: string;
+  previewUrl?: string;
+  durationMs?: number;
+  platform: Platform;
+  trackId: string;
+  platformTracks?: Partial<Record<Platform, string>>;
+  isrc?: string;
+  releaseYear?: number;
+  platformCount: number;
+}
+
+export interface DashboardTopArtistDto {
+  name: string;
+  trackCount: number;
+  coverUrl?: string;
+  sampleTrackTitle?: string;
+}
+
+export type DashboardDecadeKey = 'before90s' | '90s' | '00s' | '10s' | '20s';
+
+export interface DashboardEraBucketDto {
+  decade: DashboardDecadeKey;
+  count: number;
+  percentage: number;
+}
+
+export interface DashboardPlatformFootprintDto {
+  platform: Platform;
+  trackCount: number;
+  percentage: number;
+}
+
+export type DashboardPassportLensKind =
+  | 'nomad_panorama'
+  | 'artist_focus'
+  | 'album_focus'
+  | 'era_focus'
+  | 'golden_year'
+  | 'vintage_echo'
+  | 'live_stage'
+  | 'language_focus'
+  | 'marathon_tracks'
+  | 'short_burst'
+  | 'starred_vault'
+  | 'one_hit_wonders'
+  | 'loyal_club'
+  | 'duet_collab'
+  | 'fresh_arrivals'
+  | 'hidden_middle'
+  | 'studio_purist'
+  | 'ost_soundtrack'
+  | 'title_vibes'
+  | 'year_time_machine'
+  | 'two_char_titles'
+  | 'long_titles'
+  | 'band_groups'
+  | 'alt_versions'
+  | 'title_track_albums'
+  | 'number_titles'
+  | 'color_palette'
+  | 'night_owl_slow'
+  | 'commute_energy'
+  | 'century_turn'
+  | 'release_season'
+  | 'marathon_calc';
+
+export interface DashboardPassportSpotlightDto {
+  kind: DashboardPassportLensKind;
+  editionNumber: number;
+  lensIndex: number;
+  totalLenses: number;
+  labelZh: string;
+  labelEn: string;
+  headlineZh: string;
+  headlineEn: string;
+  sublineZh: string;
+  sublineEn: string;
+  badgesZh: string[];
+  badgesEn: string[];
+  featuredArtistsLabelZh: string;
+  featuredArtistsLabelEn: string;
+  featuredArtists: DashboardTopArtistDto[];
+  featuredHighlightZh: string;
+  featuredHighlightEn: string;
+}
+
+export interface DashboardPassportDto {
+  totalTracks: number;
+  totalArtists: number;
+  totalDurationMs: number;
+  connectedPlatforms: Platform[];
+  platformFootprint: DashboardPlatformFootprintDto[];
+  topArtists: DashboardTopArtistDto[];
+  eras: DashboardEraBucketDto[];
+  dominantDecade: DashboardDecadeKey | null;
+  oldestTrack: {
+    title: string;
+    artist: string;
+    year: number;
+    coverUrl?: string;
+  } | null;
+  multiPlatformGemsCount: number;
+  studioRatio: number;
+  persona: {
+    titleZh: string;
+    titleEn: string;
+    badgesZh: string[];
+    badgesEn: string[];
+  };
+  dailySpotlight: DashboardPassportSpotlightDto;
+  mosaicCovers: DashboardMosaicCoverDto[];
+}
+
+export interface DashboardPulseTrackDto {
+  key: string;
+  title: string;
+  artists: string[];
+  album?: string;
+  coverUrl?: string;
+  previewUrl?: string;
+  durationMs?: number;
+  isrc?: string;
+  platform: Platform;
+  trackId: string;
+  badgeText?: string;
+  ranks?: Array<{ platform: Platform; rank: number }>;
+}
+
+export interface DashboardTodayPulseDto {
+  mode: 'daily_mix_overlap' | 'daily_mix' | 'daily_discovery' | 'empty';
+  dateKey: string | null;
+  overlapCount: number;
+  totalCount: number;
+  tracks: DashboardPulseTrackDto[];
+}
+
+export type DashboardCapsuleTagKind =
+  | 'album_gem'
+  | 'top_artist'
+  | 'vintage'
+  | 'live_gem'
+  | 'artist_favorite'
+  | 'deep_cut';
+
+export interface DashboardTimeCapsuleTrackDto {
+  key: string;
+  title: string;
+  artists: string[];
+  album?: string;
+  coverUrl?: string;
+  previewUrl?: string;
+  durationMs?: number;
+  isrc?: string;
+  platform: Platform;
+  trackId: string;
+  platforms: Platform[];
+  releaseYear?: number;
+  tagKind: DashboardCapsuleTagKind;
+  tagMeta?: string;
+}
+
+export type DashboardLinerNoteCategory =
+  | 'inspiration'
+  | 'awards'
+  | 'artist_trivia'
+  | 'album_story'
+  | 'library_memory';
+
+export interface DashboardLinerNoteTrackDto {
+  key: string;
+  title: string;
+  artists: string[];
+  album?: string;
+  coverUrl?: string;
+  previewUrl?: string;
+  durationMs?: number;
+  isrc?: string;
+  platform: Platform;
+  trackId: string;
+  releaseYear?: number;
+  platforms: Platform[];
+  artistTrackCount: number;
+}
+
+export interface DashboardLinerNoteDto {
+  id: string;
+  dateKey: string;
+  source: 'ai' | 'web' | 'local';
+  sourceName?: string | null;
+  sourceUrl?: string | null;
+  aiAvailable: boolean;
+  needsAiEnrich: boolean;
+  category: DashboardLinerNoteCategory;
+  headline: string;
+  story: string;
+  funFact: string | null;
+  tags: string[];
+  track: DashboardLinerNoteTrackDto;
+  generatedAt: number;
+}
+
+export interface DashboardLightStatusDto {
+  pendingInboxItems: number;
+  latestInboxTitle: string | null;
+  openDeadTracks: number;
+  latestRadarTracks: number;
+  latestRadarDate: string | null;
+  scheduledRulesCount: number;
+  dailyDiscoveryEnabled: boolean;
+  dailyDiscoveryTime: string | null;
+  dailyMixEnabled: boolean;
+  dailyMixTime: string | null;
+  deadTrackEnabled: boolean;
+  deadTrackTime: string | null;
+}
+
+export interface DashboardOnThisDayItemDto {
+  key: string;
+  title: string;
+  artists: string[];
+  album?: string;
+  coverUrl?: string;
+  previewUrl?: string;
+  durationMs?: number;
+  isrc?: string;
+  platform: Platform;
+  trackId: string;
+  platformTracks?: Partial<Record<Platform, string>>;
+  releaseDate: string;
+  releaseYear: number;
+  yearsAgo: number;
+  dayDiff: number;
+}
+
+export interface DashboardOnThisDayDto {
+  mode: 'exact_day' | 'this_week' | 'empty';
+  monthDay: string;
+  items: DashboardOnThisDayItemDto[];
+}
+
+export interface DashboardLyricSnippetDto {
+  lines: string[];
+  translationLines?: string[];
+}
+
+export interface DashboardLyricQuoteDto {
+  id: string;
+  dateKey: string;
+  lines: string[];
+  translationLines?: string[];
+  allQuotes: DashboardLyricSnippetDto[];
+  source: string;
+  track: {
+    key: string;
+    title: string;
+    artists: string[];
+    album?: string;
+    coverUrl?: string;
+    previewUrl?: string;
+    durationMs?: number;
+    isrc?: string;
+    platform: Platform;
+    trackId: string;
+    platformTracks?: Partial<Record<Platform, string>>;
+    releaseYear?: number;
+  };
+}
+
+export type DashboardIntroQuizMode = 'mixed' | 'title' | 'artist';
+export type DashboardIntroQuizQuestionType = 'guess_title' | 'guess_artist';
+
+export interface DashboardIntroQuizOptionDto {
+  key: string;
+  title: string;
+  artists: string[];
+  primaryArtist: string;
+  album?: string;
+  releaseYear?: number;
+}
+
+export interface DashboardIntroQuizDto {
+  quizId: string;
+  dateKey: string;
+  round: number;
+  questionType: DashboardIntroQuizQuestionType;
+  sameArtistChallenge?: boolean;
+  answerKey: string;
+  answer: {
+    key: string;
+    title: string;
+    artists: string[];
+    album?: string;
+    coverUrl?: string;
+    previewUrl?: string;
+    isrc?: string;
+    platform: Platform;
+    trackId: string;
+    platformTracks?: Partial<Record<Platform, string>>;
+    releaseYear?: number;
+  };
+  options: DashboardIntroQuizOptionDto[];
+}
+
+export interface DashboardHomeDto {
+  generatedAt: number;
+  dateKey: string;
+  passport: DashboardPassportDto;
+  onThisDay: DashboardOnThisDayDto;
+  introQuiz: DashboardIntroQuizDto | null;
+  todayPulse: DashboardTodayPulseDto;
+  timeCapsule: DashboardTimeCapsuleTrackDto[];
+  linerNote: DashboardLinerNoteDto | null;
+  lightStatus: DashboardLightStatusDto;
+}

@@ -31,6 +31,17 @@ import type {
   DailyDiscoveryTargetDto,
   DailyDiscoveryTargetMode,
   DailyDiscoveryTrackDto,
+  DailyMixCommitRequest,
+  DailyMixCommitResultDto,
+  DailyMixConfigDto,
+  DailyMixMatchRequest,
+  DailyMixMatchResultDto,
+  DailyMixRefreshRequest,
+  DailyMixViewDto,
+  DashboardHomeDto,
+  DashboardIntroQuizDto,
+  DashboardLinerNoteDto,
+  DashboardLyricQuoteDto,
   DeadTrackAlternativesDto,
   DeadTrackFindingDto,
   DeadTrackMonitorSettings,
@@ -153,6 +164,7 @@ import type {
   TransferParseResultDto,
   TunesyncBackupPayload,
   TunesyncEncryptedBackup,
+  UpdateDailyMixConfigInput,
   UpdateEphemeralArchiveInput,
   UpdateSmartPlaylistRuleInput,
   VideoChaptersParseInput,
@@ -1894,6 +1906,77 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  // Official Daily Mix Aggregator & Overlap Radar
+  getDailyMixConfig: () => request<DailyMixConfigDto>('/api/daily-mix/config'),
+  updateDailyMixConfig: (body: UpdateDailyMixConfigInput) =>
+    request<DailyMixConfigDto>('/api/daily-mix/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getDailyMix: (dateKey?: string) => {
+    const qs = dateKey ? `?date=${encodeURIComponent(dateKey)}` : '';
+    return request<DailyMixViewDto>(`/api/daily-mix${qs}`);
+  },
+  refreshDailyMix: (body: DailyMixRefreshRequest = {}) =>
+    request<DailyMixViewDto>('/api/daily-mix/refresh', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  matchDailyMix: (body: DailyMixMatchRequest) =>
+    request<DailyMixMatchResultDto>('/api/daily-mix/match', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  commitDailyMix: (body: DailyMixCommitRequest) =>
+    request<DailyMixCommitResultDto>('/api/daily-mix/commit', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Music Home (Redesigned Dashboard)
+  getDashboardHome: (params?: {
+    shuffle?: number;
+    lens?: number;
+    excludeLens?: string;
+    locale?: 'zh' | 'en';
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.shuffle !== undefined) qs.set('shuffle', String(params.shuffle));
+    if (params?.lens !== undefined) qs.set('lens', String(params.lens));
+    if (params?.excludeLens) qs.set('excludeLens', params.excludeLens);
+    if (params?.locale) qs.set('locale', params.locale);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<DashboardHomeDto>(`/api/dashboard/home${suffix}`);
+  },
+  generateDashboardLinerNote: (body?: { forceNext?: boolean; locale?: 'zh' | 'en' }) =>
+    request<{ linerNote: DashboardLinerNoteDto | null }>('/api/dashboard/liner-note', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  getDashboardLyricQuote: (params?: { seed?: number; excludeKey?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.seed !== undefined) qs.set('seed', String(params.seed));
+    if (params?.excludeKey) qs.set('excludeKey', params.excludeKey);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ lyricQuote: DashboardLyricQuoteDto | null }>(
+      `/api/dashboard/lyric-quote${suffix}`,
+    );
+  },
+  getDashboardIntroQuiz: (params?: {
+    round?: number;
+    excludeKey?: string;
+    mode?: 'mixed' | 'title' | 'artist';
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.round !== undefined) qs.set('round', String(params.round));
+    if (params?.excludeKey) qs.set('excludeKey', params.excludeKey);
+    if (params?.mode) qs.set('mode', params.mode);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ quiz: DashboardIntroQuizDto | null }>(`/api/dashboard/intro-quiz${suffix}`);
+  },
+  getDashboardCoverProxyUrl: (url: string) =>
+    `/api/dashboard/cover-proxy?url=${encodeURIComponent(url)}`,
 
   // SSE
   subscribeProgress: (onEvent: (event: SyncProgressEvent) => void): (() => void) => {

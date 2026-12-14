@@ -7,6 +7,7 @@ import {
   Check,
   Clock,
   Compass,
+  Disc3,
   ExternalLink,
   EyeOff,
   Loader2,
@@ -42,7 +43,13 @@ import type {
 } from '@tunesync/shared';
 import { api } from '../api';
 import { AiCuratorTab } from '../components/AiCuratorTab';
+import { DailyMixPanel } from '../components/DailyMixPanel';
 import { ReleaseRadarTab } from '../components/ReleaseRadarTab';
+import {
+  ArtistVinylEmblem,
+  DiscoveryCompassEmblem,
+  SearchEmptyEmblem,
+} from '../components/EmptyIllustrations';
 import { PlatformBadge, formatDuration, getPlatformLabel } from '../components/Badges';
 import { PlatformLogo } from '../components/PlatformLogos';
 import {
@@ -70,6 +77,7 @@ interface DailyDiscoveryPageProps {
   rules: SyncRuleDto[];
   onNotify: (msg: string, isError?: boolean) => void;
   initialTab?: DailyDiscoverySubTab;
+  initialTodayView?: 'ai' | 'official';
   initialTabNonce?: number;
 }
 
@@ -154,10 +162,12 @@ export function DailyDiscoveryPage({
   rules,
   onNotify,
   initialTab,
+  initialTodayView,
   initialTabNonce,
 }: DailyDiscoveryPageProps) {
   const { t, isEn } = useI18n();
   const [subTab, setSubTab] = useState<DiscoveryTab>(() => initialTab ?? 'today');
+  const [todayView, setTodayView] = useState<'ai' | 'official'>(() => initialTodayView ?? 'ai');
   const [prefsSubView, setPrefsSubView] = useState<'strategy' | 'artists'>('strategy');
 
   useEffect(() => {
@@ -167,7 +177,10 @@ export function DailyDiscoveryPage({
         setPrefsSubView('strategy');
       }
     }
-  }, [initialTab, initialTabNonce]);
+    if (initialTodayView) {
+      setTodayView(initialTodayView);
+    }
+  }, [initialTab, initialTodayView, initialTabNonce]);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [manualTrackCount, setManualTrackCount] = useState<number>(25);
@@ -873,48 +886,50 @@ export function DailyDiscoveryPage({
         title={t('dailyDiscovery.title')}
         description={t('dailyDiscovery.subtitle')}
         actions={
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="w-[96px] shrink-0" title={t('dailyDiscovery.trackCount')}>
-              <Select
+          subTab === 'today' && todayView === 'official' ? undefined : (
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="w-[96px] shrink-0" title={t('dailyDiscovery.trackCount')}>
+                <Select
+                  size="sm"
+                  value={String(manualTrackCount)}
+                  disabled={generating}
+                  onChange={(e) => setManualTrackCount(Number(e.target.value))}
+                >
+                  {manualTrackCountOptions.map((n) => (
+                    <option key={n} value={String(n)}>
+                      {t('dailyDiscovery.trackCountOption', { count: n })}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <Button
+                variant="secondary"
                 size="sm"
-                value={String(manualTrackCount)}
                 disabled={generating}
-                onChange={(e) => setManualTrackCount(Number(e.target.value))}
+                onClick={() => void handleGenerate(false)}
               >
-                {manualTrackCountOptions.map((n) => (
-                  <option key={n} value={String(n)}>
-                    {t('dailyDiscovery.trackCountOption', { count: n })}
-                  </option>
-                ))}
-              </Select>
+                <Sparkles className="size-3.5" />
+                {t('dailyDiscovery.generateLocalOnly')}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={generating}
+                onClick={() => void handleGenerate(true)}
+              >
+                {generating ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="size-3.5" />
+                )}
+                {generating
+                  ? t('dailyDiscovery.generating')
+                  : runs.length > 0
+                    ? t('dailyDiscovery.refreshToday')
+                    : t('dailyDiscovery.generateNow')}
+              </Button>
             </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={generating}
-              onClick={() => void handleGenerate(false)}
-            >
-              <Sparkles className="size-3.5" />
-              {t('dailyDiscovery.generateLocalOnly')}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={generating}
-              onClick={() => void handleGenerate(true)}
-            >
-              {generating ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="size-3.5" />
-              )}
-              {generating
-                ? t('dailyDiscovery.generating')
-                : runs.length > 0
-                  ? t('dailyDiscovery.refreshToday')
-                  : t('dailyDiscovery.generateNow')}
-            </Button>
-          </div>
+          )
         }
       />
 
@@ -957,6 +972,37 @@ export function DailyDiscoveryPage({
         </Card>
       ) : subTab === 'today' ? (
         <div className="space-y-5">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <SegmentedControl<'ai' | 'official'>
+              value={todayView}
+              onChange={setTodayView}
+              options={[
+                {
+                  value: 'ai',
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Sparkles className="size-3.5" />
+                      {t('dailyMix.modeAi')}
+                    </span>
+                  ),
+                },
+                {
+                  value: 'official',
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Disc3 className="size-3.5" />
+                      {t('dailyMix.modeOfficial')}
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </div>
+
+          {todayView === 'official' ? (
+            <DailyMixPanel accounts={accounts} onNotify={onNotify} />
+          ) : (
+            <>
           {/* Lightweight Stage Taste Direction, Obscurity & Weekly Rotation Bar */}
           {config && (
             <Card>
@@ -1305,7 +1351,7 @@ export function DailyDiscoveryPage({
               {matchedTracks.length === 0 ? (
                 <CardBody>
                   <EmptyState
-                    icon={<Search className="size-6" />}
+                    illustration={<SearchEmptyEmblem className="size-12" />}
                     title={t('dailyDiscovery.searchMatchesTitle', { count: 0 })}
                     description={t('dailyDiscovery.searchHistoryPlaceholder')}
                   />
@@ -1320,7 +1366,7 @@ export function DailyDiscoveryPage({
             <Card>
               <CardBody>
                 <EmptyState
-                  icon={<Compass className="size-6" />}
+                  illustration={<DiscoveryCompassEmblem />}
                   title={t('dailyDiscovery.emptyTitle')}
                   description={t('dailyDiscovery.emptyDesc')}
                   action={
@@ -1511,6 +1557,8 @@ export function DailyDiscoveryPage({
             </Card>
             );
           })()}
+            </>
+          )}
         </div>
       ) : subTab === 'radar' ? (
         <ReleaseRadarTab accounts={accounts} onNotify={onNotify} />
@@ -1555,7 +1603,7 @@ export function DailyDiscoveryPage({
             {artists.length === 0 ? (
               <CardBody>
                 <EmptyState
-                  icon={<Users className="size-6" />}
+                  illustration={<ArtistVinylEmblem />}
                   title={t('dailyDiscovery.artistsTitle')}
                   description={t('dailyDiscovery.noArtistsYet')}
                 />

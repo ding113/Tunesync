@@ -455,6 +455,55 @@ CREATE INDEX IF NOT EXISTS idx_inbox_tracks_item_status
   ON inbox_tracks(item_id, status);
 CREATE INDEX IF NOT EXISTS idx_inbox_tracks_user_status
   ON inbox_tracks(user_id, status);
+
+CREATE TABLE IF NOT EXISTS daily_mix_configs (
+  user_id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  schedule_time TEXT NOT NULL DEFAULT '08:00',
+  timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  source_accounts_json TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daily_mix_sources (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT 'default',
+  date_key TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  account_name TEXT NOT NULL,
+  playlist_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'SUCCESS',
+  tracks_json TEXT NOT NULL DEFAULT '[]',
+  fingerprint TEXT,
+  track_count INTEGER NOT NULL DEFAULT 0,
+  last_success_at INTEGER,
+  last_attempt_at INTEGER NOT NULL,
+  last_error TEXT,
+  UNIQUE(user_id, date_key, account_id, playlist_id)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_mix_sources_user_date
+  ON daily_mix_sources(user_id, date_key DESC);
+
+CREATE TABLE IF NOT EXISTS daily_liner_notes (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT 'default',
+  date_key TEXT NOT NULL,
+  locale TEXT NOT NULL DEFAULT 'zh',
+  track_key TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'local',
+  source_name TEXT,
+  source_url TEXT,
+  category TEXT NOT NULL DEFAULT 'library_memory',
+  headline TEXT NOT NULL,
+  story TEXT NOT NULL,
+  fun_fact TEXT,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  track_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_daily_liner_notes_user_date
+  ON daily_liner_notes(user_id, date_key DESC, locale);
 `;
 
 export function createDb(dataDir: string, dbFileName = 'tunesync.db'): DbContext {
@@ -626,6 +675,8 @@ export function createDb(dataDir: string, dbFileName = 'tunesync.db'): DbContext
     'playlist_upgrade_runs',
     'inbox_items',
     'inbox_tracks',
+    'daily_mix_sources',
+    'daily_liner_notes',
   ];
   for (const table of userScopedTables) {
     const cols = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -648,6 +699,19 @@ export function createDb(dataDir: string, dbFileName = 'tunesync.db'): DbContext
     }
     if (!radarColNames.has('error_message')) {
       sqlite.exec('ALTER TABLE release_radar_runs ADD COLUMN error_message TEXT');
+    }
+  }
+
+  const linerCols = sqlite
+    .prepare('PRAGMA table_info(daily_liner_notes)')
+    .all() as Array<{ name: string }>;
+  if (linerCols.length > 0) {
+    const linerColNames = new Set(linerCols.map((c) => c.name));
+    if (!linerColNames.has('source_name')) {
+      sqlite.exec('ALTER TABLE daily_liner_notes ADD COLUMN source_name TEXT');
+    }
+    if (!linerColNames.has('source_url')) {
+      sqlite.exec('ALTER TABLE daily_liner_notes ADD COLUMN source_url TEXT');
     }
   }
 

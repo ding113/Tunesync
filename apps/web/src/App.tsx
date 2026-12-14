@@ -5,6 +5,7 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
   ChevronRight,
   Compass,
   Disc3,
@@ -47,7 +48,7 @@ import { PlatformLogo } from './components/PlatformLogos';
 import { getPlatformLabel } from './components/Badges';
 import { LoginScreen } from './components/LoginScreen';
 import tunesyncLogoSvg from './assets/tunesync-logo.svg';
-import { DashboardPage } from './pages/DashboardPage';
+import { DashboardPage, clearDashboardHomeCache } from './pages/DashboardPage';
 import { DailyDiscoveryPage, type DailyDiscoverySubTab } from './pages/DailyDiscoveryPage';
 import { LibraryPage, type LibrarySubTab } from './pages/LibraryPage';
 import { AccountsPage } from './pages/AccountsPage';
@@ -74,6 +75,7 @@ interface NavigateOptions {
   librarySubTab?: LibrarySubTab;
   deadTracksSubTab?: DeadTracksSubTab;
   dailyDiscoverySubTab?: DailyDiscoverySubTab;
+  dailyDiscoveryTodayView?: 'ai' | 'official';
   openDeadTrackSchedule?: boolean;
   transferVideoUrl?: string;
 }
@@ -82,6 +84,7 @@ interface ResolvedRoute {
   tab: Tab;
   rulesSubTab?: RulesSubTab;
   librarySubTab?: LibrarySubTab;
+  dailyDiscoveryTodayView?: 'ai' | 'official';
 }
 
 interface NavItem {
@@ -119,6 +122,9 @@ function resolveRouteFromLocation(pathname: string, search: string): ResolvedRou
   const sectionParam = params.get('section');
 
   if (cleanPath === '/daily-discovery') return { tab: 'daily-discovery' };
+  if (cleanPath === '/daily-mix') {
+    return { tab: 'daily-discovery', dailyDiscoveryTodayView: 'official' };
+  }
   if (cleanPath === '/library') return { tab: 'library' };
   if (cleanPath === '/video-library') return { tab: 'library', librarySubTab: 'videos' };
   if (cleanPath === '/insights') {
@@ -184,8 +190,12 @@ export function App() {
   }>({ nonce: 0, scheduleNonce: 0 });
   const [dailyDiscoveryTarget, setDailyDiscoveryTarget] = useState<{
     tab?: DailyDiscoverySubTab;
+    todayView?: 'ai' | 'official';
     nonce: number;
-  }>({ nonce: 0 });
+  }>({
+    todayView: initialRoute.dailyDiscoveryTodayView,
+    nonce: initialRoute.dailyDiscoveryTodayView ? 1 : 0,
+  });
   const [transferVideoTarget, setTransferVideoTarget] = useState<{
     url?: string;
     nonce: number;
@@ -194,6 +204,7 @@ export function App() {
   const { theme, toggleTheme } = useTheme();
   const { isEn, toggleLocale, t } = useI18n();
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed);
+  const [statusCardExpanded, setStatusCardExpanded] = useState<boolean>(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [accounts, setAccounts] = useState<PlatformAccountDto[]>([]);
@@ -277,10 +288,10 @@ export function App() {
         setRuns(rns);
         setReviews(revList.items);
         setActionableReviewCount(revList.counts.actionable);
-        if (ai) setAiSettings(ai);
-        if (notif) setNotificationSettings(notif);
-        if (deadStatus) setDeadTrackStatus(deadStatus);
-        if (inboxCounts) setInboxPendingCount(inboxCounts.pendingItems);
+        setAiSettings(ai);
+        setNotificationSettings(notif);
+        setDeadTrackStatus(deadStatus);
+        setInboxPendingCount(inboxCounts?.pendingItems ?? 0);
       } catch (err) {
         if (!options.silent) {
           notify(
@@ -298,6 +309,23 @@ export function App() {
   );
 
   const isUnlocked = authChecked && (!authStatus?.enabled || authStatus.authenticated);
+  const currentUserId = authStatus?.currentUser?.id ?? 'default';
+
+  const clearUserSessionState = useCallback(() => {
+    clearDashboardHomeCache();
+    setAccounts([]);
+    setRules([]);
+    setRuns([]);
+    setReviews([]);
+    setActionableReviewCount(0);
+    setDeadTrackStatus(null);
+    setInboxPendingCount(0);
+    setAiSettings(null);
+    setNotificationSettings(null);
+    setBusyRuleIds(new Set());
+    setSyncingAll(false);
+    setEvents([]);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -340,6 +368,7 @@ export function App() {
 
   useEffect(() => {
     const onAuthRequired = () => {
+      clearUserSessionState();
       setAuthStatus((prev) => ({
         enabled: true,
         authenticated: false,
@@ -349,7 +378,7 @@ export function App() {
     };
     window.addEventListener('tunesync:auth-required', onAuthRequired);
     return () => window.removeEventListener('tunesync:auth-required', onAuthRequired);
-  }, []);
+  }, [clearUserSessionState]);
 
   useEffect(() => {
     if (!isUnlocked) return;
@@ -436,6 +465,7 @@ export function App() {
 
   useEffect(() => {
     if (!isUnlocked) return;
+    setEvents([]);
     const unsubscribe = api.subscribeProgress((event) => {
       const now = Date.now();
       lastSseAtRef.current = now;
@@ -469,7 +499,7 @@ export function App() {
       unsubscribe();
       window.clearInterval(timer);
     };
-  }, [isUnlocked, refreshAll]);
+  }, [isUnlocked, currentUserId, refreshAll]);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -509,9 +539,10 @@ export function App() {
         scheduleNonce: options.openDeadTrackSchedule ? prev.scheduleNonce + 1 : prev.scheduleNonce,
       }));
     }
-    if (options?.dailyDiscoverySubTab) {
+    if (options?.dailyDiscoverySubTab || options?.dailyDiscoveryTodayView) {
       setDailyDiscoveryTarget((prev) => ({
-        tab: options.dailyDiscoverySubTab,
+        tab: options.dailyDiscoverySubTab ?? prev.tab,
+        todayView: options.dailyDiscoveryTodayView ?? prev.todayView,
         nonce: prev.nonce + 1,
       }));
     }
@@ -871,8 +902,13 @@ export function App() {
           );
 
           return (
-            <div className="rounded-xl bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 px-3 py-2.5 space-y-2.5 shadow-2xs">
-              <div className="flex items-center justify-between gap-2">
+            <div className="rounded-xl bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 shadow-2xs overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setStatusCardExpanded((prev) => !prev)}
+                aria-expanded={statusCardExpanded}
+                className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50/80 dark:hover:bg-zinc-800/50 transition-colors cursor-pointer"
+              >
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     className={cn(
@@ -891,105 +927,118 @@ export function App() {
                     {statusTitle}
                   </span>
                 </div>
-                <span
-                  className={cn(
-                    'text-[10.5px] font-mono shrink-0 px-1.5 py-0.5 rounded-md leading-none',
-                    runningCount > 0
-                      ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                      : 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400',
-                  )}
-                >
-                  {runningCount > 0
-                    ? t('app.running', { runningCount })
-                    : t('app.rules', { enabledRulesCount, rulesLength: rules.length })}
-                </span>
-              </div>
-
-              <a
-                href={TAB_PATHS.accounts}
-                onClick={(e) => handleLinkClick(e, 'accounts')}
-                className="block w-full text-left pt-2 border-t border-slate-100 dark:border-zinc-800/80 space-y-2 group cursor-pointer"
-                title={t('app.clickToManageConnected')}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-500 dark:text-zinc-400 group-hover:text-slate-700 dark:group-hover:text-zinc-300 transition-colors">
-                    {t('app.connected')}
-                  </span>
+                <div className="flex items-center gap-1.5 shrink-0">
                   <span
                     className={cn(
-                      'text-[11px] font-mono shrink-0',
-                      allHealthy
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : accounts.length > 0
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-slate-400 dark:text-zinc-500',
+                      'text-[10.5px] font-mono px-1.5 py-0.5 rounded-md leading-none',
+                      runningCount > 0
+                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                        : 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400',
                     )}
                   >
-                    {accounts.length > 0
-                      ? t('app.active', { activeAccountsCount, accountsLength: accounts.length })
-                      : t('app.connect')}
+                    {runningCount > 0
+                      ? t('app.running', { runningCount })
+                      : t('app.rules', { enabledRulesCount, rulesLength: rules.length })}
                   </span>
-                </div>
-
-                {connectedPlatforms.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {connectedPlatforms.map((platform) => {
-                      const matched = accounts.filter((a) => a.platform === platform);
-                      const healthy = matched.every((a) => a.healthStatus === 'ACTIVE');
-                      const platformLabel = getPlatformLabel(platform, isEn);
-                      const tip = healthy
-                        ? t('app.active2', { platformLabel, matchedLength: matched.length })
-                        : t('app.credentialIssue', { platformLabel, matchedLength: matched.length });
-                      return (
-                        <div
-                          key={platform}
-                          title={tip}
-                          className="relative size-6 rounded-md grid place-items-center border bg-slate-50 dark:bg-zinc-800/70 border-slate-200/80 dark:border-zinc-700/80"
-                        >
-                          <PlatformLogo platform={platform} className="size-3.5" />
-                          <span
-                            className={cn(
-                              'absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-2 ring-white dark:ring-zinc-900',
-                              healthy ? 'bg-emerald-500' : 'bg-amber-500',
-                            )}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </a>
-
-              <div className="pt-2 border-t border-slate-100 dark:border-zinc-800/80 space-y-1">
-                <div className="flex items-center justify-between gap-2 min-w-0 text-[10.5px]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      try {
-                        window.sessionStorage.setItem('tunesync_settings_tab', 'about');
-                      } catch {
-                        // ignore
-                      }
-                      handleNavigate('settings');
-                    }}
-                    className="inline-flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 transition-colors cursor-pointer min-w-0 max-w-full"
-                    title={t('version.aboutTitle')}
-                  >
-                    <span className="font-mono truncate">
-                      v{versionStatus?.currentVersion ?? '1.0.0-beta.7'}
-                    </span>
-                    {versionStatus?.hasUpdate && versionStatus.latestVersion && (
-                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium leading-none shrink-0">
-                        <ArrowUpCircle className="size-2.5" aria-hidden="true" />
-                        {versionStatus.latestVersion}
-                      </span>
+                  <ChevronDown
+                    className={cn(
+                      'size-3.5 text-slate-400 dark:text-zinc-500 transition-transform duration-200',
+                      statusCardExpanded && 'rotate-180',
                     )}
-                  </button>
+                    aria-hidden="true"
+                  />
                 </div>
-                <div className="text-[10px] leading-tight text-slate-400 dark:text-zinc-500 truncate">
-                  {t('version.sidebarCopyright')}
+              </button>
+
+              {statusCardExpanded && (
+                <div className="px-3 pb-2.5 space-y-2.5">
+                  <a
+                    href={TAB_PATHS.accounts}
+                    onClick={(e) => handleLinkClick(e, 'accounts')}
+                    className="block w-full text-left pt-2 border-t border-slate-100 dark:border-zinc-800/80 space-y-2 group cursor-pointer"
+                    title={t('app.clickToManageConnected')}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 dark:text-zinc-400 group-hover:text-slate-700 dark:group-hover:text-zinc-300 transition-colors">
+                        {t('app.connected')}
+                      </span>
+                      <span
+                        className={cn(
+                          'text-[11px] font-mono shrink-0',
+                          allHealthy
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : accounts.length > 0
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-slate-400 dark:text-zinc-500',
+                        )}
+                      >
+                        {accounts.length > 0
+                          ? t('app.active', { activeAccountsCount, accountsLength: accounts.length })
+                          : t('app.connect')}
+                      </span>
+                    </div>
+
+                    {connectedPlatforms.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {connectedPlatforms.map((platform) => {
+                          const matched = accounts.filter((a) => a.platform === platform);
+                          const healthy = matched.every((a) => a.healthStatus === 'ACTIVE');
+                          const platformLabel = getPlatformLabel(platform, isEn);
+                          const tip = healthy
+                            ? t('app.active2', { platformLabel, matchedLength: matched.length })
+                            : t('app.credentialIssue', { platformLabel, matchedLength: matched.length });
+                          return (
+                            <div
+                              key={platform}
+                              title={tip}
+                              className="relative size-6 rounded-md grid place-items-center border bg-slate-50 dark:bg-zinc-800/70 border-slate-200/80 dark:border-zinc-700/80"
+                            >
+                              <PlatformLogo platform={platform} className="size-3.5" />
+                              <span
+                                className={cn(
+                                  'absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-2 ring-white dark:ring-zinc-900',
+                                  healthy ? 'bg-emerald-500' : 'bg-amber-500',
+                                )}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </a>
+
+                  <div className="pt-2 border-t border-slate-100 dark:border-zinc-800/80 space-y-1">
+                    <div className="flex items-center justify-between gap-2 min-w-0 text-[10.5px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            window.sessionStorage.setItem('tunesync_settings_tab', 'about');
+                          } catch {
+                            // ignore
+                          }
+                          handleNavigate('settings');
+                        }}
+                        className="inline-flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 transition-colors cursor-pointer min-w-0 max-w-full"
+                        title={t('version.aboutTitle')}
+                      >
+                        <span className="font-mono truncate">
+                          v{versionStatus?.currentVersion ?? '1.0.0-beta.8'}
+                        </span>
+                        {versionStatus?.hasUpdate && versionStatus.latestVersion && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium leading-none shrink-0">
+                            <ArrowUpCircle className="size-2.5" aria-hidden="true" />
+                            {versionStatus.latestVersion}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                    <div className="text-[10px] leading-tight text-slate-400 dark:text-zinc-500 truncate">
+                      {t('version.sidebarCopyright')}
+                    </div>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           );
         })()}
@@ -1003,15 +1052,10 @@ export function App() {
     } finally {
       setAuthStatus((prev) =>
         prev
-          ? { ...prev, authenticated: false }
+          ? { ...prev, authenticated: false, currentUser: undefined }
           : { enabled: true, authenticated: false, managedByEnv: false, hasPassword: true },
       );
-      setAccounts([]);
-      setRules([]);
-      setRuns([]);
-      setReviews([]);
-      setDeadTrackStatus(null);
-      setEvents([]);
+      clearUserSessionState();
     }
   };
 
@@ -1180,7 +1224,10 @@ export function App() {
               variant="ghost"
               size="sm"
               iconOnly
-              onClick={() => refreshAll()}
+              onClick={() => {
+                clearDashboardHomeCache();
+                void refreshAll();
+              }}
               disabled={refreshing}
               aria-label={t('app.refresh')}
               title={t('app.refresh')}
@@ -1247,11 +1294,12 @@ export function App() {
         {/* Main Content Area */}
         <main className="px-4 py-5 sm:px-6 lg:px-9 lg:py-7 flex-1 min-h-0">
           <div
-            key={tab}
+            key={`${currentUserId}:${tab}`}
             className="w-full max-w-[90rem] mx-auto space-y-6 lg:space-y-8 animate-ts-page"
           >
             {tab === 'dashboard' && (
               <DashboardPage
+                currentUserId={currentUserId}
                 accounts={accounts}
                 rules={rules}
                 runs={runs}
@@ -1264,6 +1312,7 @@ export function App() {
                 onSyncAllRules={handleSyncAllRules}
                 syncingAll={syncingAll}
                 onNavigate={handleNavigate}
+                onNotify={notify}
                 busyRuleIds={busyRuleIds}
               />
             )}
@@ -1273,6 +1322,7 @@ export function App() {
                 rules={rules}
                 onNotify={notify}
                 initialTab={dailyDiscoveryTarget.tab}
+                initialTodayView={dailyDiscoveryTarget.todayView}
                 initialTabNonce={dailyDiscoveryTarget.nonce}
               />
             )}
