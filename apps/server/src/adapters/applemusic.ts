@@ -2,6 +2,7 @@ import type { CanonicalTrack, DeadTrackReason, PlaylistSummary } from '@tunesync
 import {
   chunkArray,
   computeTrackListFingerprint,
+  drainResponse,
   fetchWithRetry,
   MinIntervalLimiter,
   RateLimitError,
@@ -206,6 +207,7 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
 
     if (res.status === 429) {
       const retryAfterHeader = Number(res.headers.get('Retry-After') ?? '');
+      await drainResponse(res);
       const retryAfterSec =
         Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
           ? retryAfterHeader
@@ -265,9 +267,13 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
       headers: { Accept: 'application/json' },
     });
     if (res.status === 429 || res.status === 403) {
+      await drainResponse(res);
       throw new RateLimitError('apple_music', 60, 'Apple Music / iTunes 搜索均触发限流，请稍后继续');
     }
-    if (!res.ok) return [];
+    if (!res.ok) {
+      await drainResponse(res);
+      return [];
+    }
 
     const json = (await res.json()) as {
       results?: Array<{
@@ -590,23 +596,33 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
 
     // If storefront is non-CN (e.g. us/jp) and user tracks are localized, enrich Chinese titles via catalog batch lookup
     if (storefront !== 'cn' && tracks.length > 0 && locale.startsWith('zh')) {
-      const catalogIds = tracks.map((t) => t.trackId).filter((id) => /^\d+$/.test(id));
+      const tracksById = new Map<string, CanonicalTrack[]>();
+      const catalogIds: string[] = [];
+      for (const t of tracks) {
+        if (!/^\d+$/.test(t.trackId)) continue;
+        let bucket = tracksById.get(t.trackId);
+        if (!bucket) {
+          bucket = [];
+          tracksById.set(t.trackId, bucket);
+          catalogIds.push(t.trackId);
+        }
+        bucket.push(t);
+      }
       for (const batch of chunkArray(catalogIds, 100)) {
         try {
           const zhRes = await this.request<{ data?: AmRawSong[] }>(
             account,
             `/catalog/${storefront}/songs?ids=${batch.join(',')}&l=zh-Hans-CN`,
           );
-          const zhMap = new Map<string, string>();
           for (const song of zhRes.data ?? []) {
-            if (song.id && song.attributes?.name) {
-              zhMap.set(song.id, song.attributes.name.trim());
-            }
-          }
-          for (const t of tracks) {
-            const zhTitle = zhMap.get(t.trackId);
-            if (zhTitle && zhTitle !== t.title) {
-              t.localizedTitles = { ...(t.localizedTitles ?? {}), 'zh-Hans-CN': zhTitle };
+            const zhTitle = song.attributes?.name?.trim();
+            if (!song.id || !zhTitle) continue;
+            const matchedTracks = tracksById.get(song.id);
+            if (!matchedTracks) continue;
+            for (const t of matchedTracks) {
+              if (zhTitle !== t.title) {
+                t.localizedTitles = { ...(t.localizedTitles ?? {}), 'zh-Hans-CN': zhTitle };
+              }
             }
           }
         } catch {
@@ -776,36 +792,57 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
     mayAdd?: ReadonlySet<string>,
     signal?: AbortSignal,
   ) {
-    const storefront = encodeURIComponent(account.credentials.storefront || account.storefront || 'cn');
+    const storefront = (account.credentials.storefront || account.storefront || 'cn').toLowerCase();
     const flags = new Map<string, boolean>();
     const added = new Set<string>();
     const read = async (batch: string[]) => {
-      const result = await this.request<{ data: AmRawSong[] }>(account,
-        `/catalog/${storefront}/songs?ids=${batch.join(',')}&fields[songs]=inFavorites,name&relate=library`,
-      );
+      const path = batch[0]?.startsWith('i.')
+        ? `/me/library/songs?ids=${batch.join(',')}&extend=inFavorites`
+        : `/catalog/${encodeURIComponent(storefront)}/songs?ids=${batch.join(',')}&fields[songs]=inFavorites,name&relate=library`;
+      const result = await this.request<{ data: AmRawSong[] }>(account, path);
       for (const id of batch) flags.delete(id);
       for (const song of result.data) {
         const flag = song.attributes?.inFavorites;
         if (batch.includes(song.id) && typeof flag === 'boolean') flags.set(song.id, flag);
       }
     };
-    const catalogIds = [...new Set(ids)].filter((id) => /^\d+$/.test(id));
-    for (const batch of chunkArray(catalogIds, 60)) {
+    const post = (id: string) => {
+      const type = id.startsWith('i.') ? 'library-songs' : 'songs';
+      return this.request(account, `/me/favorites?ids[${type}]=${id}`, {
+        method: 'POST',
+        signal: signal && AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      });
+    };
+    const uniqueIds = [...new Set(ids)];
+    const catalog = uniqueIds.filter((id) => /^\d+$/.test(id));
+    const library = uniqueIds.filter((id) => /^i\.[\w-]+$/.test(id));
+    for (const batch of [...chunkArray(catalog, 60), ...chunkArray(library, 60)]) {
       if (signal?.aborted) break;
       await read(batch);
       const missing = batch.filter((id) => mayAdd?.has(id) && flags.get(id) === false);
       // Catalog reads accept a list, but POST /me/favorites rejects more than one song with HTTP 400.
       let pending: string[] = [];
+      const equivalents = new Map<string, string>();
       for (const id of missing) {
         if (signal?.aborted) break;
         try {
-          await this.request(account, `/me/favorites?ids[songs]=${id}`, {
-            method: 'POST',
-            signal: signal && AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-          });
+          await post(id);
         } catch (err) {
-          // These per-song errors can occur amid successful writes. Verify before retrying next sync.
           if (!(err instanceof Error)) throw err;
+          if (!id.startsWith('i.') && err.message.includes('HTTP 400:')) {
+            const local = (await this.resolveStorefrontEquivalentIds(account, storefront, [id]))?.[0];
+            if (!local || local === id || !/^\d+$/.test(local)) throw err;
+            await read([local]);
+            if (flags.get(local) !== false) {
+              if (flags.get(local) === true) flags.set(id, true);
+              continue;
+            }
+            await post(local);
+            equivalents.set(id, local);
+            pending.push(id);
+            continue;
+          }
+          // These per-song errors can occur amid successful writes. Verify before retrying next sync.
           const unavailable = /HTTP 404: .*"code"\s*:\s*"40400"/.test(err.message);
           const failedWrite = /HTTP 500: .*"code"\s*:\s*"50001"/.test(err.message);
           if (!unavailable && !failedWrite) throw err;
@@ -814,8 +851,13 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
       }
       // 202 can silently ignore individual IDs. The adapter limiter spaces successive readbacks.
       for (let attempt = 0; attempt < 3 && pending.length && !signal?.aborted; attempt++) {
-        await read(pending);
-        for (const id of pending) if (flags.get(id) === true) added.add(id);
+        await read(pending.map(id => equivalents.get(id) ?? id));
+        for (const id of pending) {
+          if (flags.get(equivalents.get(id) ?? id) === true) {
+            flags.set(id, true);
+            added.add(id);
+          }
+        }
         pending = pending.filter((id) => !added.has(id));
       }
     }
@@ -858,11 +900,30 @@ export class AppleMusicAdapter implements MusicPlatformAdapter<AppleMusicCredent
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (!/HTTP (400|404|500)/.test(msg)) throw err;
-          const resolvedIds = await this.resolveStorefrontEquivalentIds(account, storefront, batch);
-          if (!resolvedIds || resolvedIds.length === 0) {
+          const catalogIds = batch.filter((id) => !id.startsWith('i.'));
+          const libIds = batch.filter((id) => id.startsWith('i.'));
+          if (catalogIds.length === 0) {
+            throw err;
+          }
+          const resolvedCatalogIds = await this.resolveStorefrontEquivalentIds(
+            account,
+            storefront,
+            catalogIds,
+          );
+          if (resolvedCatalogIds === null) {
+            throw err;
+          }
+          const resolvedIds = [...resolvedCatalogIds, ...libIds];
+          if (resolvedIds.length === 0) {
             throw new Error(
               `待写入的曲目在当前 Apple Music 账号区域（${storefront}）无版权或已下架，无法添加到「资料库」`,
             );
+          }
+          const sameSet =
+            resolvedIds.length === batch.length &&
+            resolvedIds.every((id, idx) => id === batch[idx]);
+          if (sameSet) {
+            throw err;
           }
           await postBatch(resolvedIds);
         }

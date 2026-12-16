@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import type { CanonicalTrack, DeadTrackReason, PlaylistSummary } from '@tunesync/shared';
 import { toSimplifiedChinese } from '../core/classifier/rules.js';
+import { BoundedMap } from '../core/bounded-map.js';
 import {
   chunkArray,
   computeTrackListFingerprint,
+  drainResponse,
   fetchWithRetry,
   MinIntervalLimiter,
   RateLimitError,
@@ -212,7 +214,7 @@ export class NetEaseAdapter implements MusicPlatformAdapter<NetEaseCredentials> 
     process.env.VITEST ? 0 : 400,
   );
   private useWeapiSearchUntil = 0;
-  private readonly playlistTitleById = new Map<string, string>();
+  private readonly playlistTitleById = new BoundedMap<string, string>(2_000);
 
   getCachedPlaylistTitle(playlistId: string): string | null {
     const pid = extractNetEasePlaylistId(playlistId);
@@ -267,6 +269,7 @@ export class NetEaseAdapter implements MusicPlatformAdapter<NetEaseCredentials> 
 
     if (res.status === 429) {
       const retryHeader = Number(res.headers.get('retry-after') ?? '');
+      await drainResponse(res);
       const retryAfter =
         Number.isFinite(retryHeader) && retryHeader > 0
           ? retryHeader
@@ -285,6 +288,7 @@ export class NetEaseAdapter implements MusicPlatformAdapter<NetEaseCredentials> 
       throw new RateLimitError('netease', retryAfter);
     }
     if (!res.ok) {
+      await drainResponse(res);
       throw new Error(`网易云音乐 API HTTP ${res.status}`);
     }
     return (await res.json()) as T;
@@ -624,9 +628,11 @@ export class NetEaseAdapter implements MusicPlatformAdapter<NetEaseCredentials> 
       });
 
       if (res.status === 429) {
+        await drainResponse(res);
         return { ok: false, rateLimited: true, code: 429, tracks: [] };
       }
       if (!res.ok) {
+        await drainResponse(res);
         throw new Error(`网易云音乐搜索接口 HTTP ${res.status}`);
       }
 

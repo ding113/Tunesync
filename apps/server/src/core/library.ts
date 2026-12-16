@@ -1,5 +1,5 @@
-import { and, eq, inArray, ne } from 'drizzle-orm';
-import { DEFAULT_USER_ID, getCurrentUserId } from './user-context.js';
+import { and, eq, inArray } from 'drizzle-orm';
+import { getCurrentUserId } from './user-context.js';
 import {
   PlatformSchema,
   TrackVersionTypeSchema,
@@ -32,7 +32,6 @@ import {
 import {
   deadTrackFindings,
   libraryTrackAnnotations,
-  lyricsCache,
   platformAccounts,
   syncRules,
   syncTrackMappings,
@@ -246,11 +245,12 @@ function isEphemeralSignedPreviewUrl(url: string | null | undefined): boolean {
   return /dzcdn\.net/i.test(url) || /[?&]hdnea=/i.test(url);
 }
 
-const ALLOWED_PREVIEW_STREAM_HOST_SUFFIXES = [
+export const ALLOWED_PREVIEW_STREAM_HOST_SUFFIXES = [
   '.itunes.apple.com',
   '.mzstatic.com',
   '.dzcdn.net',
   '.qobuz.com',
+  'p.scdn.co',
 ];
 
 const ALLOWED_PREVIEW_STREAM_EXACT_HOSTS = new Set([
@@ -354,10 +354,13 @@ function safeParseExtraSources(json: string | null | undefined): ExtraSourceEntr
   return [];
 }
 
+const ZH_COLLATOR = new Intl.Collator('zh-CN', { sensitivity: 'base' });
+const VALID_PLATFORMS = new Set<string>(PlatformSchema.options);
+const VALID_VERSION_TYPES = new Set<string>(TrackVersionTypeSchema.options);
+
 function parsePlatformSafe(value: string | null | undefined): Platform | null {
-  if (!value) return null;
-  const parsed = PlatformSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
+  if (!value || !VALID_PLATFORMS.has(value)) return null;
+  return value as Platform;
 }
 
 function parsePlatformFromTrackKey(trackKey: string | null | undefined): Platform | null {
@@ -368,11 +371,11 @@ function parsePlatformFromTrackKey(trackKey: string | null | undefined): Platfor
 }
 
 function parseVersionTypeSafe(value: string | null | undefined): TrackVersionType {
-  const parsed = TrackVersionTypeSchema.safeParse(value);
-  return parsed.success ? parsed.data : 'UNKNOWN';
+  if (!value || !VALID_VERSION_TYPES.has(value)) return 'UNKNOWN';
+  return value as TrackVersionType;
 }
 
-export function buildLibraryIndex(ctx: DbContext): {
+type LibraryIndexResult = {
   entries: EnrichedLibraryEntry[];
   accounts: Array<{ id: string; platform: Platform; displayName: string }>;
   rules: Array<{
@@ -383,15 +386,67 @@ export function buildLibraryIndex(ctx: DbContext): {
     sourcePlaylistName: string | null;
     targetPlaylistName: string | null;
   }>;
-} {
+};
+
+interface CachedLibraryIndex {
+  fingerprint: string;
+  expiresAt: number;
+  value: LibraryIndexResult;
+}
+
+const LIBRARY_INDEX_CACHE_TTL_MS = 30_000;
+const libraryIndexCacheByDb = new WeakMap<
+  DbContext['sqlite'],
+  Map<string, CachedLibraryIndex>
+>();
+
+function readLibraryCacheFingerprint(sqlite: DbContext['sqlite']): string {
+  const row = sqlite
+    .prepare(
+      `SELECT
+        (SELECT COUNT(*) || ':' || COALESCE(MAX(created_at), 0) || ':' || COALESCE(SUM(LENGTH(display_name)), 0) FROM platform_accounts) || '|' ||
+        (SELECT COUNT(*) || ':' || COALESCE(MAX(created_at), 0) || ':' || COALESCE(SUM(LENGTH(name)), 0) FROM sync_rules) || '|' ||
+        (SELECT COUNT(*) || ':' || COALESCE(SUM(CASE WHEN status = 'SYNCED' THEN 1 ELSE 0 END), 0) || ':' || COALESCE(MAX(last_synced_at), 0) FROM sync_track_mappings) || '|' ||
+        (SELECT COUNT(*) || ':' || COALESCE(SUM(starred), 0) || ':' || COALESCE(SUM(archived), 0) || ':' || COALESCE(SUM(LENGTH(tags_json)), 0) || ':' || COALESCE(MAX(updated_at), 0) FROM library_track_annotations) || '|' ||
+        (SELECT COUNT(*) || ':' || COALESCE(SUM(CASE WHEN status = 'OPEN' THEN 1 ELSE 0 END), 0) || ':' || COALESCE(MAX(last_detected_at), 0) || ':' || COALESCE(MAX(resolved_at), 0) FROM dead_track_findings) || '|' ||
+        (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), 0) FROM track_catalog_cache) AS fp`,
+    )
+    .get() as { fp: string } | undefined;
+  return row?.fp ?? '';
+}
+
+export function buildLibraryIndex(ctx: DbContext): LibraryIndexResult {
   const uid = getCurrentUserId();
+  const fingerprint = readLibraryCacheFingerprint(ctx.sqlite);
+  const now = Date.now();
+  let perUserCache = libraryIndexCacheByDb.get(ctx.sqlite);
+  const hit = perUserCache?.get(uid);
+  if (hit && hit.fingerprint === fingerprint && hit.expiresAt > now) {
+    return {
+      entries: [...hit.value.entries],
+      accounts: hit.value.accounts,
+      rules: hit.value.rules,
+    };
+  }
   const accountRows = ctx.db
-    .select()
+    .select({
+      id: platformAccounts.id,
+      platform: platformAccounts.platform,
+      displayName: platformAccounts.displayName,
+    })
     .from(platformAccounts)
     .where(eq(platformAccounts.userId, uid))
     .all();
   const ruleRows = ctx.db
-    .select()
+    .select({
+      id: syncRules.id,
+      name: syncRules.name,
+      sourceAccountId: syncRules.sourceAccountId,
+      targetAccountId: syncRules.targetAccountId,
+      extraSourcesJson: syncRules.extraSourcesJson,
+      sourcePlaylistName: syncRules.sourcePlaylistName,
+      targetPlaylistName: syncRules.targetPlaylistName,
+    })
     .from(syncRules)
     .where(eq(syncRules.userId, uid))
     .all();
@@ -400,7 +455,14 @@ export function buildLibraryIndex(ctx: DbContext): {
   const mappingRows =
     ownedRuleIds.length > 0
       ? ctx.db
-          .select()
+          .select({
+            ruleId: syncTrackMappings.ruleId,
+            sourceTrackKey: syncTrackMappings.sourceTrackKey,
+            targetTrackKey: syncTrackMappings.targetTrackKey,
+            status: syncTrackMappings.status,
+            matchScore: syncTrackMappings.matchScore,
+            lastSyncedAt: syncTrackMappings.lastSyncedAt,
+          })
           .from(syncTrackMappings)
           .where(inArray(syncTrackMappings.ruleId, ownedRuleIds))
           .all()
@@ -408,7 +470,12 @@ export function buildLibraryIndex(ctx: DbContext): {
   const openDeadRows =
     ownedAccountIds.length > 0
       ? ctx.db
-          .select()
+          .select({
+            accountId: deadTrackFindings.accountId,
+            platform: deadTrackFindings.platform,
+            trackId: deadTrackFindings.trackId,
+            reason: deadTrackFindings.reason,
+          })
           .from(deadTrackFindings)
           .where(
             and(
@@ -418,18 +485,29 @@ export function buildLibraryIndex(ctx: DbContext): {
           )
           .all()
       : [];
-  const allTrackRows = ctx.db.select().from(trackCatalogCache).all();
-  let trackRows = allTrackRows;
-  if (uid !== DEFAULT_USER_ID) {
-    const ownedTrackKeys = new Set<string>();
-    for (const m of mappingRows) {
-      ownedTrackKeys.add(m.sourceTrackKey);
-      if (m.targetTrackKey) ownedTrackKeys.add(m.targetTrackKey);
+
+  // Scope track_catalog_cache load strictly to keys referenced by active mappings or open dead tracks
+  const referencedTrackKeySet = new Set<string>();
+  for (const m of mappingRows) {
+    if (m.status === 'NEEDS_REVIEW' || m.status === 'IGNORED') continue;
+    referencedTrackKeySet.add(m.sourceTrackKey);
+    if (m.targetTrackKey && (m.status === 'SYNCED' || m.status === 'DEGRADED')) {
+      referencedTrackKeySet.add(m.targetTrackKey);
     }
-    for (const d of openDeadRows) {
-      ownedTrackKeys.add(`${d.platform}:${d.trackId}`);
-    }
-    trackRows = allTrackRows.filter((t) => ownedTrackKeys.has(t.cacheKey));
+  }
+  for (const d of openDeadRows) {
+    referencedTrackKeySet.add(`${d.platform}:${d.trackId}`);
+  }
+  const referencedTrackKeys = Array.from(referencedTrackKeySet);
+  const trackRows: Array<typeof trackCatalogCache.$inferSelect> = [];
+  for (let i = 0; i < referencedTrackKeys.length; i += 400) {
+    const chunk = referencedTrackKeys.slice(i, i + 400);
+    const chunkRows = ctx.db
+      .select()
+      .from(trackCatalogCache)
+      .where(inArray(trackCatalogCache.cacheKey, chunk))
+      .all();
+    trackRows.push(...chunkRows);
   }
   const annotationRows = ctx.db.select().from(libraryTrackAnnotations).all();
 
@@ -1041,7 +1119,7 @@ export function buildLibraryIndex(ctx: DbContext): {
     });
   }
 
-  return {
+  const result: LibraryIndexResult = {
     entries,
     accounts: Array.from(accountMap.values()),
     rules: Array.from(ruleMap.values()).map((r) => ({
@@ -1052,6 +1130,22 @@ export function buildLibraryIndex(ctx: DbContext): {
       sourcePlaylistName: r.sourcePlaylistName,
       targetPlaylistName: r.targetPlaylistName,
     })),
+  };
+
+  if (!perUserCache) {
+    perUserCache = new Map();
+    libraryIndexCacheByDb.set(ctx.sqlite, perUserCache);
+  }
+  perUserCache.set(uid, {
+    fingerprint,
+    expiresAt: Date.now() + LIBRARY_INDEX_CACHE_TTL_MS,
+    value: result,
+  });
+
+  return {
+    entries: [...result.entries],
+    accounts: result.accounts,
+    rules: result.rules,
   };
 }
 
@@ -1066,16 +1160,25 @@ function buildLyricMatchMap(
   const byMetaPrefix = new Map<string, string>();
   if (!qLower) return { byDirectKey, byMetaPrefix };
 
-  const lyricRows = ctx.db
-    .select({
-      cacheKey: lyricsCache.cacheKey,
-      syncedLyrics: lyricsCache.syncedLyrics,
-      plainLyrics: lyricsCache.plainLyrics,
-      translatedLyrics: lyricsCache.translatedLyrics,
-    })
-    .from(lyricsCache)
-    .where(ne(lyricsCache.source, 'NONE'))
-    .all();
+  const escaped = qLower.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+  const likePattern = `%${escaped}%`;
+  const lyricRows = ctx.sqlite
+    .prepare(
+      `SELECT cache_key AS cacheKey, synced_lyrics AS syncedLyrics, plain_lyrics AS plainLyrics, translated_lyrics AS translatedLyrics
+       FROM lyrics_cache
+       WHERE source != 'NONE'
+         AND (
+           plain_lyrics LIKE ? ESCAPE '\\'
+           OR synced_lyrics LIKE ? ESCAPE '\\'
+           OR translated_lyrics LIKE ? ESCAPE '\\'
+         )`,
+    )
+    .all(likePattern, likePattern, likePattern) as Array<{
+    cacheKey: string;
+    syncedLyrics: string | null;
+    plainLyrics: string | null;
+    translatedLyrics: string | null;
+  }>;
 
   for (const row of lyricRows) {
     const snippet = extractLyricMatchSnippet(row, qLower);
@@ -1189,29 +1292,21 @@ export function queryLibraryTracks(
   filtered.sort((a, b) => {
     switch (query.sort) {
       case 'title': {
-        const cmp = a.dto.title.localeCompare(b.dto.title, 'zh-CN', {
-          sensitivity: 'base',
-        });
+        const cmp = ZH_COLLATOR.compare(a.dto.title, b.dto.title);
         return cmp !== 0 ? cmp : b.dto.updatedAt - a.dto.updatedAt;
       }
       case 'artist': {
         const artistA = a.dto.artists[0] ?? '';
         const artistB = b.dto.artists[0] ?? '';
-        const cmp = artistA.localeCompare(artistB, 'zh-CN', {
-          sensitivity: 'base',
-        });
+        const cmp = ZH_COLLATOR.compare(artistA, artistB);
         if (cmp !== 0) return cmp;
-        return a.dto.title.localeCompare(b.dto.title, 'zh-CN', {
-          sensitivity: 'base',
-        });
+        return ZH_COLLATOR.compare(a.dto.title, b.dto.title);
       }
       case 'duration': {
         const durA = a.dto.durationMs ?? -1;
         const durB = b.dto.durationMs ?? -1;
         if (durB !== durA) return durB - durA;
-        return a.dto.title.localeCompare(b.dto.title, 'zh-CN', {
-          sensitivity: 'base',
-        });
+        return ZH_COLLATOR.compare(a.dto.title, b.dto.title);
       }
       case 'starred': {
         if (a.dto.starred !== b.dto.starred) {
@@ -1230,9 +1325,7 @@ export function queryLibraryTracks(
         if (b.dto.updatedAt !== a.dto.updatedAt) {
           return b.dto.updatedAt - a.dto.updatedAt;
         }
-        return a.dto.title.localeCompare(b.dto.title, 'zh-CN', {
-          sensitivity: 'base',
-        });
+        return ZH_COLLATOR.compare(a.dto.title, b.dto.title);
       }
     }
   });
@@ -1341,7 +1434,7 @@ export function getLibraryFilters(ctx: DbContext): LibraryFiltersDto {
 
   const tags = Array.from(tagCounts.values())
     .map((x) => ({ tag: x.label, count: x.count }))
-    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-CN'));
+    .sort((a, b) => b.count - a.count || ZH_COLLATOR.compare(a.tag, b.tag));
 
   const languages = Array.from(languageCounts.entries())
     .map(([language, count]) => ({ language, count }))
@@ -1481,17 +1574,14 @@ export function queryLibraryArtists(
   list.sort((a, b) => {
     switch (query.sort) {
       case 'name':
-        return a.artist.localeCompare(b.artist, 'zh-CN', { sensitivity: 'base' });
+        return ZH_COLLATOR.compare(a.artist, b.artist);
       case 'platforms':
         return b.platforms.length - a.platforms.length || b.trackCount - a.trackCount;
       case 'recent':
         return b._latest - a._latest || b.trackCount - a.trackCount;
       case 'tracks':
       default:
-        return (
-          b.trackCount - a.trackCount ||
-          a.artist.localeCompare(b.artist, 'zh-CN', { sensitivity: 'base' })
-        );
+        return b.trackCount - a.trackCount || ZH_COLLATOR.compare(a.artist, b.artist);
     }
   });
 
@@ -1625,17 +1715,14 @@ export function queryLibraryAlbums(
   list.sort((a, b) => {
     switch (query.sort) {
       case 'name':
-        return a.album.localeCompare(b.album, 'zh-CN', { sensitivity: 'base' });
+        return ZH_COLLATOR.compare(a.album, b.album);
       case 'platforms':
         return b.platforms.length - a.platforms.length || b.trackCount - a.trackCount;
       case 'recent':
         return b._latest - a._latest || b.trackCount - a.trackCount;
       case 'tracks':
       default:
-        return (
-          b.trackCount - a.trackCount ||
-          a.album.localeCompare(b.album, 'zh-CN', { sensitivity: 'base' })
-        );
+        return b.trackCount - a.trackCount || ZH_COLLATOR.compare(a.album, b.album);
     }
   });
 
@@ -1695,6 +1782,7 @@ function upsertTrackAnnotation(
       },
     })
     .run();
+  libraryIndexCacheByDb.delete(ctx.sqlite);
 }
 
 export function organizeLibraryTracks(
@@ -1720,53 +1808,55 @@ export function organizeLibraryTracks(
   let updatedCount = 0;
   const processedPrimary = new Set<string>();
 
-  for (const rawKey of input.cacheKeys) {
-    const entry = entryByMemberKey.get(rawKey);
-    const targetKeys = entry ? Array.from(entry.memberKeys) : [rawKey];
-    const dedupId = entry ? entry.dto.cacheKey : rawKey;
-    if (processedPrimary.has(dedupId)) continue;
-    processedPrimary.add(dedupId);
+  ctx.sqlite.transaction(() => {
+    for (const rawKey of input.cacheKeys) {
+      const entry = entryByMemberKey.get(rawKey);
+      const targetKeys = entry ? Array.from(entry.memberKeys) : [rawKey];
+      const dedupId = entry ? entry.dto.cacheKey : rawKey;
+      if (processedPrimary.has(dedupId)) continue;
+      processedPrimary.add(dedupId);
 
-    const writeKeys =
-      input.action === 'add_tags' || input.action === 'star' || input.action === 'archive'
-        ? [dedupId]
-        : targetKeys;
+      const writeKeys =
+        input.action === 'add_tags' || input.action === 'star' || input.action === 'archive'
+          ? [dedupId]
+          : targetKeys;
 
-    for (const key of writeKeys) {
-      upsertTrackAnnotation(ctx, key, (prev) => {
-        switch (input.action) {
-          case 'add_tags': {
-            const merged = new Map<string, string>();
-            for (const t of prev.tags) merged.set(t.toLowerCase(), t);
-            for (const t of cleanTags) {
-              const lk = t.toLowerCase();
-              if (!merged.has(lk)) merged.set(lk, t);
+      for (const key of writeKeys) {
+        upsertTrackAnnotation(ctx, key, (prev) => {
+          switch (input.action) {
+            case 'add_tags': {
+              const merged = new Map<string, string>();
+              for (const t of prev.tags) merged.set(t.toLowerCase(), t);
+              for (const t of cleanTags) {
+                const lk = t.toLowerCase();
+                if (!merged.has(lk)) merged.set(lk, t);
+              }
+              return { ...prev, tags: Array.from(merged.values()) };
             }
-            return { ...prev, tags: Array.from(merged.values()) };
+            case 'remove_tags':
+              return {
+                ...prev,
+                tags: prev.tags.filter((t) => !cleanTagLowers.has(t.toLowerCase())),
+              };
+            case 'set_tags':
+              return {
+                ...prev,
+                tags: key === dedupId ? cleanTags : [],
+              };
+            case 'star':
+              return { ...prev, starred: true };
+            case 'unstar':
+              return { ...prev, starred: false };
+            case 'archive':
+              return { ...prev, archived: true };
+            case 'unarchive':
+              return { ...prev, archived: false };
           }
-          case 'remove_tags':
-            return {
-              ...prev,
-              tags: prev.tags.filter((t) => !cleanTagLowers.has(t.toLowerCase())),
-            };
-          case 'set_tags':
-            return {
-              ...prev,
-              tags: key === dedupId ? cleanTags : [],
-            };
-          case 'star':
-            return { ...prev, starred: true };
-          case 'unstar':
-            return { ...prev, starred: false };
-          case 'archive':
-            return { ...prev, archived: true };
-          case 'unarchive':
-            return { ...prev, archived: false };
-        }
-      });
+        });
+      }
+      updatedCount++;
     }
-    updatedCount++;
-  }
+  })();
 
   const refreshedFilters = getLibraryFilters(ctx);
   return {
@@ -1919,29 +2009,31 @@ export async function autoTagLibraryTracks(
   let taggedCount = 0;
   const allAdded = new Set<string>();
 
-  for (const entry of candidates) {
-    const suggested = [
-      ...computeDeterministicAutoTags(entry.dto),
-      ...(aiTagsByKey.get(entry.dto.cacheKey) ?? []),
-    ];
-    if (suggested.length === 0) continue;
+  ctx.sqlite.transaction(() => {
+    for (const entry of candidates) {
+      const suggested = [
+        ...computeDeterministicAutoTags(entry.dto),
+        ...(aiTagsByKey.get(entry.dto.cacheKey) ?? []),
+      ];
+      if (suggested.length === 0) continue;
 
-    let addedForTrack = false;
-    upsertTrackAnnotation(ctx, entry.dto.cacheKey, (prev) => {
-      const merged = new Map<string, string>();
-      for (const t of prev.tags) merged.set(t.toLowerCase(), t);
-      for (const t of suggested) {
-        const lk = t.toLowerCase();
-        if (!merged.has(lk)) {
-          merged.set(lk, t);
-          allAdded.add(t);
-          addedForTrack = true;
+      let addedForTrack = false;
+      upsertTrackAnnotation(ctx, entry.dto.cacheKey, (prev) => {
+        const merged = new Map<string, string>();
+        for (const t of prev.tags) merged.set(t.toLowerCase(), t);
+        for (const t of suggested) {
+          const lk = t.toLowerCase();
+          if (!merged.has(lk)) {
+            merged.set(lk, t);
+            allAdded.add(t);
+            addedForTrack = true;
+          }
         }
-      }
-      return { ...prev, tags: Array.from(merged.values()) };
-    });
-    if (addedForTrack) taggedCount++;
-  }
+        return { ...prev, tags: Array.from(merged.values()) };
+      });
+      if (addedForTrack) taggedCount++;
+    }
+  })();
 
   return {
     ok: true,
@@ -2311,6 +2403,7 @@ function backfillTrackCache(
     .set(updateSet)
     .where(eq(trackCatalogCache.cacheKey, cacheKey))
     .run();
+  libraryIndexCacheByDb.delete(ctx.sqlite);
 }
 
 export async function resolveTrackPreview(

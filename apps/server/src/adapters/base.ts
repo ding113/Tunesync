@@ -123,6 +123,10 @@ export interface BilibiliCredentials {
   cookie?: string;
   uid?: string;
   buvid3?: string;
+  /** Bilibili web localStorage.ac_time_value used for official cookie auto-refresh */
+  refreshToken?: string;
+  /** Timestamp (ms) of the last successful automatic cookie rotation */
+  cookieRefreshedAt?: number;
 }
 
 export interface YouTubeCredentials {
@@ -165,6 +169,7 @@ export interface AccountContext<T extends PlatformCredentials = PlatformCredenti
   authMode: string;
   credentials: T;
   onCredentialsUpdated?: (updated: T) => Promise<void>;
+  onAuthExpired?: (message: string) => void;
 }
 
 export interface AuthHealth {
@@ -229,7 +234,7 @@ export function computeTrackListFingerprint(trackIds: string[]): string {
 }
 
 export class MinIntervalLimiter {
-  private lastRunAt = 0;
+  private nextSlotAt = 0;
 
   constructor(
     private readonly minIntervalMs: number,
@@ -237,13 +242,15 @@ export class MinIntervalLimiter {
   ) {}
 
   async wait(): Promise<void> {
+    if (this.minIntervalMs <= 0 && this.jitterMs <= 0) return;
     const now = Date.now();
     const jitter = this.jitterMs > 0 ? Math.floor(Math.random() * this.jitterMs) : 0;
-    const waitMs = Math.max(0, this.lastRunAt + this.minIntervalMs + jitter - now);
+    const scheduledAt = Math.max(now, this.nextSlotAt);
+    this.nextSlotAt = scheduledAt + this.minIntervalMs + jitter;
+    const waitMs = scheduledAt - now;
     if (waitMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
-    this.lastRunAt = Date.now();
   }
 }
 
@@ -283,6 +290,14 @@ function formatFetchError(err: unknown): Error {
 
 const RETRYABLE_GATEWAY_STATUSES = new Set([408, 500, 502, 503, 504, 520, 522, 524]);
 
+export async function drainResponse(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel();
+  } catch {
+    // ignore stream cancel errors
+  }
+}
+
 /**
  * Resilient fetch wrapper with per-attempt timeout and jittered exponential backoff
  * for transient network errors (ECONNRESET / UND_ERR_SOCKET / timeout / HTTP 408 & 5xx/52x).
@@ -303,14 +318,17 @@ export async function fetchWithRetry(
       const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
       const res = await fetch(input, { ...init, signal });
       if (retryOn5xx && RETRYABLE_GATEWAY_STATUSES.has(res.status) && attempt < retries) {
-        // Consume body quietly so undici releases the connection cleanly
-        await res.arrayBuffer().catch(() => {});
+        // Drain body quietly so undici releases the connection cleanly
+        await drainResponse(res);
         const jitter = process.env.VITEST ? 0 : Math.floor(Math.random() * 400);
         await new Promise((r) => setTimeout(r, retryDelayMs * 2 ** attempt + jitter));
         continue;
       }
       return res;
     } catch (err) {
+      if (init.signal?.aborted) {
+        throw err;
+      }
       lastError = formatFetchError(err);
       if (attempt < retries) {
         const jitter = process.env.VITEST ? 0 : Math.floor(Math.random() * 400);

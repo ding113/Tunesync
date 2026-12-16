@@ -5,7 +5,7 @@ interface EmblemProps {
 }
 
 /**
- * Minimalist vinyl record with concentric grooves and a crisp verified seal.
+ * #01 Pressed matte vinyl disc with subtle grooves and a spruce verified seal.
  * Used for healthy library & clean audit empty states.
  */
 export function HealthyLibraryEmblem({ className }: EmblemProps) {
@@ -14,61 +14,20 @@ export function HealthyLibraryEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      {/* Subtle ambient disc shadow */}
-      <circle cx="30" cy="33" r="22" className="fill-slate-100/90 dark:fill-zinc-800/70" />
-      {/* Main vinyl disc */}
-      <circle
-        cx="30"
-        cy="31"
-        r="21"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      {/* Delicate vinyl grooves */}
-      <circle
-        cx="30"
-        cy="31"
-        r="16.5"
-        className="stroke-slate-200/90 dark:stroke-zinc-700/80"
-        strokeWidth="1"
-        strokeDasharray="18 6 10 6"
-      />
-      <circle
-        cx="30"
-        cy="31"
-        r="12.5"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1"
-      />
-      {/* Center vinyl label */}
-      <circle
-        cx="30"
-        cy="31"
-        r="7.25"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.25"
-      />
-      {/* Spindle hole */}
-      <circle cx="30" cy="31" r="2.2" className="fill-slate-400 dark:fill-zinc-500" />
-      {/* Verified seal badge docked cleanly at bottom-right */}
-      <circle
-        cx="46.5"
-        cy="45.5"
-        r="10.5"
-        className="fill-white dark:fill-zinc-900"
-      />
-      <circle
-        cx="46.5"
-        cy="45.5"
-        r="8.5"
-        className="fill-emerald-600 dark:fill-emerald-500"
-      />
+      <circle cx="29" cy="31" r="22" fill="var(--e-vinyl-fill)" stroke="var(--e-vinyl-rim)" strokeWidth="1.2" />
+      <circle cx="29" cy="31" r="17.2" stroke="var(--e-vinyl-groove)" strokeWidth="0.95" />
+      <circle cx="29" cy="31" r="13.2" stroke="var(--e-vinyl-groove)" strokeWidth="0.95" strokeDasharray="16 6 10 6" />
+      <circle cx="29" cy="31" r="7.5" fill="var(--e-label-light)" />
+      <circle cx="29" cy="31" r="4.8" stroke="var(--e-stroke)" strokeWidth="0.75" />
+      <circle cx="29" cy="31" r="1.8" fill="var(--e-vinyl-fill)" />
+      <circle cx="46.5" cy="46.5" r="11.5" fill="var(--e-canvas)" />
+      <circle cx="46.5" cy="46.5" r="9" fill="var(--e-success)" />
       <path
-        d="M42.8 45.6L45.3 48.1L50.4 43"
-        stroke="white"
-        strokeWidth="1.9"
+        d="M42.6 46.7L45.3 49.4L50.6 44"
+        stroke="#ffffff"
+        strokeWidth="2"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -77,7 +36,7 @@ export function HealthyLibraryEmblem({ className }: EmblemProps) {
 }
 
 /**
- * Minimalist concentric vinyl / scan needle emblem for first-time dead-track scan.
+ * #02 Crisp concentric acoustic inspection dial for first-time dead-track scan.
  */
 export function RadarScanEmblem({ className }: EmblemProps) {
   return (
@@ -85,47 +44,23 @@ export function RadarScanEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <circle cx="32" cy="32" r="22" className="fill-slate-100/80 dark:fill-zinc-800/60" />
-      <circle
-        cx="32"
-        cy="32"
-        r="21"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="32"
-        cy="32"
-        r="14.5"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1.25"
-        strokeDasharray="4 4"
-      />
-      <circle
-        cx="32"
-        cy="32"
-        r="8"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.25"
-      />
-      {/* Scan sweep arm */}
-      <path
-        d="M32 32L45.5 18.5"
-        className="stroke-blue-600 dark:stroke-blue-400"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-      />
-      <circle cx="45.5" cy="18.5" r="2.75" className="fill-blue-600 dark:fill-blue-400" />
-      <circle cx="32" cy="32" r="3" className="fill-slate-700 dark:fill-zinc-200" />
+      <circle cx="32" cy="32" r="22" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <circle cx="32" cy="32" r="15" stroke="var(--e-stroke)" strokeWidth="1.15" strokeDasharray="3.5 3.5" />
+      <circle cx="32" cy="32" r="8" stroke="var(--e-stroke-strong)" strokeWidth="1.15" />
+      <path d="M32 10V14.5M32 49.5V54M10 32H14.5M49.5 32H54" stroke="var(--e-ink)" strokeWidth="1.4" strokeLinecap="round" />
+      <path d="M32 32L32 12A20 20 0 0 1 46.14 17.86Z" fill="var(--e-accent)" fillOpacity="0.14" />
+      <line x1="32" y1="32" x2="45" y2="19" stroke="var(--e-accent)" strokeWidth="1.95" strokeLinecap="round" />
+      <circle cx="45" cy="19" r="2.8" fill="var(--e-accent)" />
+      <circle cx="32" cy="32" r="3" fill="var(--e-ink)" />
+      <circle cx="32" cy="32" r="1.1" fill="var(--e-card)" />
     </svg>
   );
 }
 
 /**
- * Minimalist daily album sleeve with a vinyl record sliding out to the right.
- * Clean, timeless music-native silhouette for Official Daily Mix & Music Home empty states.
+ * #03 Dual contrasting overlapping vinyl discs for Cross-Platform Daily Resonance.
  */
 export function DailyMixOverlapEmblem({ className }: EmblemProps) {
   return (
@@ -133,65 +68,24 @@ export function DailyMixOverlapEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      {/* Vinyl disc sliding out from behind the right edge of the sleeve */}
-      <circle
-        cx="41"
-        cy="32"
-        r="15.5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="41"
-        cy="32"
-        r="11"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1"
-      />
-      <circle
-        cx="41"
-        cy="32"
-        r="5.2"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.25"
-      />
-      <circle cx="41" cy="32" r="1.7" className="fill-slate-400 dark:fill-zinc-500" />
-
-      {/* Front square album sleeve */}
-      <rect
-        x="10"
-        y="15"
-        width="32"
-        height="34"
-        rx="5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      {/* Top sleeve header bar (daily edition stripe) */}
-      <path
-        d="M15 22.5H27"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      {/* Crisp beamed music note glyph */}
-      <path
-        d="M23 39.5V29.5L32 27.5V37.5"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.65"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="20.6" cy="39.5" r="2.4" className="fill-slate-700 dark:fill-zinc-200" />
-      <circle cx="29.6" cy="37.5" r="2.4" className="fill-slate-700 dark:fill-zinc-200" />
+      <circle cx="40" cy="33" r="16.5" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.5" />
+      <circle cx="40" cy="33" r="11.8" stroke="var(--e-stroke)" strokeWidth="1" />
+      <circle cx="40" cy="33" r="5.5" fill="var(--e-surface)" stroke="var(--e-stroke-strong)" strokeWidth="1" />
+      <circle cx="40" cy="33" r="1.6" fill="var(--e-ink)" />
+      <circle cx="24" cy="31" r="17.5" fill="var(--e-vinyl-fill)" stroke="var(--e-canvas)" strokeWidth="2.2" />
+      <circle cx="24" cy="31" r="17" stroke="var(--e-vinyl-rim)" strokeWidth="1" />
+      <circle cx="24" cy="31" r="12.8" stroke="var(--e-vinyl-groove)" strokeWidth="0.95" />
+      <circle cx="24" cy="31" r="9.3" stroke="var(--e-vinyl-groove)" strokeWidth="0.9" strokeDasharray="10 5" />
+      <circle cx="24" cy="31" r="6" fill="var(--e-accent)" />
+      <circle cx="24" cy="31" r="1.8" fill="#ffffff" />
     </svg>
   );
 }
 
 /**
- * Minimalist album sleeve with a vinyl disc peeking from the top for Music Inbox.
+ * #04 Open U-notch paper record sleeve with a vinyl peeking out for Music Inbox.
  */
 export function InboxSleeveEmblem({ className }: EmblemProps) {
   return (
@@ -199,58 +93,27 @@ export function InboxSleeveEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      {/* Vinyl peeking out behind sleeve */}
-      <circle
-        cx="32"
-        cy="26"
-        r="15"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle cx="32" cy="26" r="5" className="fill-slate-300 dark:fill-zinc-600" />
-      <circle cx="32" cy="26" r="1.8" className="fill-white dark:fill-zinc-900" />
-      {/* Front record sleeve */}
-      <rect
-        x="14"
-        y="25"
-        width="36"
-        height="27"
-        rx="5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      {/* Sleeve cutout notch & minimal track lines */}
+      <circle cx="32" cy="24.5" r="15.5" fill="var(--e-vinyl-fill)" stroke="var(--e-vinyl-rim)" strokeWidth="1.15" />
+      <circle cx="32" cy="24.5" r="11.5" stroke="var(--e-vinyl-groove)" strokeWidth="0.95" />
+      <circle cx="32" cy="24.5" r="5.4" fill="var(--e-accent)" />
+      <circle cx="32" cy="24.5" r="1.5" fill="#ffffff" />
       <path
-        d="M26 25C26 28.3 28.7 31 32 31C35.3 31 38 28.3 38 25"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.4"
+        d="M11 32.5C11 30.84 12.34 29.5 14 29.5H24.2C25.2 29.5 26.05 30.15 26.45 31.05C27.45 33.3 29.55 34.8 32 34.8C34.45 34.8 36.55 33.3 37.55 31.05C37.95 30.15 38.8 29.5 39.8 29.5H50C51.66 29.5 53 30.84 53 32.5V51C53 53.21 51.21 55 49 55H15C12.79 55 11 53.21 11 51V32.5Z"
+        fill="var(--e-card)"
+        stroke="var(--e-ink)"
+        strokeWidth="1.55"
+        strokeLinejoin="round"
       />
-      <line
-        x1="22"
-        y1="39"
-        x2="42"
-        y2="39"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <line
-        x1="26"
-        y1="44"
-        x2="38"
-        y2="44"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
+      <line x1="23" y1="43.5" x2="41" y2="43.5" stroke="var(--e-ink)" strokeWidth="1.5" strokeLinecap="round" />
+      <line x1="27" y1="48" x2="37" y2="48" stroke="var(--e-stroke-strong)" strokeWidth="1.35" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
- * Minimalist stacked playlist cards with a crisp done seal for empty review queue.
+ * #05 Stacked archival catalog cards with a spruce approval stamp for Cleared Queue.
  */
 export function QueueClearEmblem({ className }: EmblemProps) {
   return (
@@ -258,63 +121,20 @@ export function QueueClearEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      {/* Back card */}
-      <rect
-        x="15"
-        y="13"
-        width="34"
-        height="28"
-        rx="5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1.4"
-      />
-      {/* Front card */}
-      <rect
-        x="11"
-        y="19"
-        width="36"
-        height="29"
-        rx="5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      {/* Mini cover square + track text bars */}
-      <rect
-        x="17"
-        y="26"
-        width="10"
-        height="10"
-        rx="2.5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.2"
-      />
-      <line
-        x1="31"
-        y1="29"
-        x2="41"
-        y2="29"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <line
-        x1="31"
-        y1="34"
-        x2="38"
-        y2="34"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      {/* Done seal */}
-      <circle cx="46.5" cy="45.5" r="10.5" className="fill-white dark:fill-zinc-900" />
-      <circle cx="46.5" cy="45.5" r="8.5" className="fill-emerald-600 dark:fill-emerald-500" />
+      <rect x="17" y="10" width="32" height="38" rx="4.5" fill="var(--e-surface)" stroke="var(--e-stroke-strong)" strokeWidth="1.4" />
+      <rect x="13" y="15" width="34" height="39" rx="5" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <rect x="19" y="23" width="14" height="2.8" rx="1.4" fill="var(--e-ink)" />
+      <rect x="19" y="30" width="21" height="2.2" rx="1.1" fill="var(--e-stroke-strong)" />
+      <rect x="19" y="36" width="16" height="2.2" rx="1.1" fill="var(--e-stroke)" />
+      <rect x="19" y="42" width="11" height="2.2" rx="1.1" fill="var(--e-stroke)" />
+      <circle cx="46.5" cy="46.5" r="11" fill="var(--e-canvas)" />
+      <circle cx="46.5" cy="46.5" r="8.8" fill="var(--e-success)" />
       <path
-        d="M42.8 45.6L45.3 48.1L50.4 43"
-        stroke="white"
-        strokeWidth="1.9"
+        d="M42.8 46.7L45.4 49.3L50.4 44.2"
+        stroke="#ffffff"
+        strokeWidth="2"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -323,7 +143,7 @@ export function QueueClearEmblem({ className }: EmblemProps) {
 }
 
 /**
- * Minimalist audio folder with a vinyl disc peeking from behind for Local Music Folders.
+ * #06 Archival folder with a peeking vinyl record for Local Music Folder.
  */
 export function LocalFolderEmblem({ className }: EmblemProps) {
   return (
@@ -331,68 +151,32 @@ export function LocalFolderEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      {/* Back vinyl peeking out right side */}
-      <circle
-        cx="41"
-        cy="27"
-        r="12.5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle cx="41" cy="27" r="4" className="fill-slate-300 dark:fill-zinc-600" />
-      <circle cx="41" cy="27" r="1.5" className="fill-white dark:fill-zinc-900" />
-      {/* Folder tab & body */}
       <path
-        d="M11 22C11 19.8 12.8 18 15 18H25.5L29 22H46C48.2 22 50 23.8 50 26V45C50 47.2 48.2 49 46 49H15C12.8 49 11 47.2 11 45V22Z"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
+        d="M10 19C10 16.79 11.79 15 14 15H24.2L27.8 19.5H50C52.21 19.5 54 21.29 54 23.5V48C54 50.21 52.21 52 50 52H14C11.79 52 10 50.21 10 48V19Z"
+        fill="var(--e-surface)"
+        stroke="var(--e-stroke-strong)"
+        strokeWidth="1.45"
       />
-      {/* Subtle soundbar lines on folder */}
-      <line
-        x1="23"
-        y1="38.5"
-        x2="23"
-        y2="34.5"
-        className="stroke-slate-400 dark:stroke-zinc-500"
-        strokeWidth="1.75"
-        strokeLinecap="round"
+      <circle cx="40.5" cy="23" r="13" fill="var(--e-vinyl-fill)" stroke="var(--e-vinyl-rim)" strokeWidth="1.15" />
+      <circle cx="40.5" cy="23" r="8.8" stroke="var(--e-vinyl-groove)" strokeWidth="0.9" />
+      <circle cx="40.5" cy="23" r="4.4" fill="var(--e-accent)" />
+      <circle cx="40.5" cy="23" r="1.4" fill="#ffffff" />
+      <path
+        d="M10 27.5C10 25.84 11.34 24.5 13 24.5H51C52.66 24.5 54 25.84 54 27.5V48C54 50.21 52.21 52 50 52H14C11.79 52 10 50.21 10 48V27.5Z"
+        fill="var(--e-card)"
+        stroke="var(--e-ink)"
+        strokeWidth="1.55"
       />
-      <line
-        x1="28"
-        y1="39.5"
-        x2="28"
-        y2="31.5"
-        className="stroke-blue-600 dark:stroke-blue-400"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-      />
-      <line
-        x1="33"
-        y1="38.5"
-        x2="33"
-        y2="33.5"
-        className="stroke-slate-400 dark:stroke-zinc-500"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-      />
-      <line
-        x1="38"
-        y1="38.5"
-        x2="38"
-        y2="35.5"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-      />
+      <circle cx="17.5" cy="44" r="2.2" fill="var(--e-accent)" />
+      <line x1="23.5" y1="44" x2="38" y2="44" stroke="var(--e-ink)" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
- * #01 Overlapping source & target playlist cards with bidirectional sync arcs.
+ * #07 Staggered dual playlist cards linked by bidirectional sync arcs.
  */
 export function SyncRulesEmblem({ className }: EmblemProps) {
   return (
@@ -400,112 +184,28 @@ export function SyncRulesEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <rect
-        x="8"
-        y="13"
-        width="24"
-        height="30"
-        rx="5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <rect
-        x="13"
-        y="19"
-        width="8"
-        height="8"
-        rx="2"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.2"
-      />
-      <line
-        x1="13"
-        y1="31.5"
-        x2="26"
-        y2="31.5"
-        className="stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <line
-        x1="13"
-        y1="36"
-        x2="22"
-        y2="36"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <rect
-        x="32"
-        y="21"
-        width="24"
-        height="30"
-        rx="5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <rect
-        x="37"
-        y="27"
-        width="8"
-        height="8"
-        rx="2"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.2"
-      />
-      <line
-        x1="37"
-        y1="39.5"
-        x2="50"
-        y2="39.5"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <line
-        x1="37"
-        y1="44"
-        x2="46"
-        y2="44"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M36 14.5C41.5 14.5 45.5 16.5 47 19.5"
-        className="stroke-blue-600 dark:stroke-blue-400"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <path
-        d="M44.5 19.5L47.3 20.1L47.8 17.3"
-        className="stroke-blue-600 dark:stroke-blue-400"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M28 49.5C22.5 49.5 18.5 47.5 17 44.5"
-        className="stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M19.5 44.5L16.7 43.9L16.2 46.7"
-        className="stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <rect x="8" y="11" width="23" height="29" rx="4.5" fill="var(--e-surface)" stroke="var(--e-ink)" strokeWidth="1.45" />
+      <circle cx="19.5" cy="21" r="5" fill="var(--e-vinyl-fill)" stroke="var(--e-vinyl-rim)" strokeWidth="0.9" />
+      <circle cx="19.5" cy="21" r="1.6" fill="var(--e-label-light)" />
+      <line x1="13.5" y1="30.5" x2="25.5" y2="30.5" stroke="var(--e-ink)" strokeWidth="1.45" strokeLinecap="round" />
+      <line x1="13.5" y1="34.5" x2="22" y2="34.5" stroke="var(--e-stroke-strong)" strokeWidth="1.3" strokeLinecap="round" />
+      <rect x="33" y="24" width="23" height="29" rx="4.5" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <circle cx="44.5" cy="34" r="5" fill="var(--e-accent)" />
+      <circle cx="44.5" cy="34" r="1.6" fill="#ffffff" />
+      <line x1="38.5" y1="43.5" x2="50.5" y2="43.5" stroke="var(--e-ink)" strokeWidth="1.45" strokeLinecap="round" />
+      <line x1="38.5" y1="47.5" x2="47" y2="47.5" stroke="var(--e-stroke-strong)" strokeWidth="1.3" strokeLinecap="round" />
+      <path d="M35.5 14C41.5 14 45.8 16.4 47.4 20.5" stroke="var(--e-accent)" strokeWidth="1.8" strokeLinecap="round" />
+      <path d="M44.3 19.9L47.7 21.1L48.7 17.7" stroke="var(--e-accent)" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M28.5 50C22.5 50 18.2 47.6 16.6 43.5" stroke="var(--e-ink)" strokeWidth="1.65" strokeLinecap="round" />
+      <path d="M19.7 44.1L16.3 42.9L15.3 46.3" stroke="var(--e-ink)" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
 
 /**
- * #02 Stacked 12-inch die-cut vinyl sleeves revealing the center label and spindle.
+ * #08 Die-cut 12" vinyl sleeve stack resting on a minimalist gallery shelf line.
  */
 export function LibraryShelfEmblem({ className }: EmblemProps) {
   return (
@@ -513,57 +213,23 @@ export function LibraryShelfEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <rect
-        x="17"
-        y="10"
-        width="36"
-        height="36"
-        rx="6"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1.4"
-      />
-      <rect
-        x="11"
-        y="16"
-        width="38"
-        height="38"
-        rx="6"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle cx="17.5" cy="22.5" r="1.7" className="fill-blue-600 dark:fill-blue-400" />
-      <line
-        x1="22"
-        y1="22.5"
-        x2="29"
-        y2="22.5"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <circle
-        cx="30"
-        cy="37"
-        r="10.5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.4"
-      />
-      <circle
-        cx="30"
-        cy="37"
-        r="6"
-        className="fill-white dark:fill-zinc-900 stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.25"
-      />
-      <circle cx="30" cy="37" r="2" className="fill-slate-700 dark:fill-zinc-200" />
+      <rect x="20" y="10" width="27" height="32" rx="3.5" fill="var(--e-surface)" stroke="var(--e-stroke-strong)" strokeWidth="1.35" />
+      <circle cx="43.5" cy="27" r="12" fill="var(--e-vinyl-fill)" stroke="var(--e-vinyl-rim)" strokeWidth="1.1" />
+      <circle cx="43.5" cy="27" r="8.2" stroke="var(--e-vinyl-groove)" strokeWidth="0.9" />
+      <rect x="12" y="16" width="33" height="34" rx="4" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <circle cx="28.5" cy="34.5" r="9.5" fill="var(--e-vinyl-fill)" stroke="var(--e-vinyl-rim)" strokeWidth="0.9" />
+      <circle cx="28.5" cy="34.5" r="4.2" fill="var(--e-accent)" />
+      <circle cx="28.5" cy="34.5" r="1.4" fill="#ffffff" />
+      <line x1="17" y1="21.5" x2="25" y2="21.5" stroke="var(--e-ink)" strokeWidth="1.5" strokeLinecap="round" />
+      <line x1="9" y1="53.5" x2="55" y2="53.5" stroke="var(--e-ink)" strokeWidth="1.75" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
- * #03 Widescreen video monitor with left filmstrip ticks and a docked audio-wave seal.
+ * #09 Open camera viewfinder brackets with REC indicator for Video Creator Feed.
  */
 export function CreatorBroadcastEmblem({ className }: EmblemProps) {
   return (
@@ -571,102 +237,24 @@ export function CreatorBroadcastEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <rect
-        x="12"
-        y="13"
-        width="40"
-        height="29"
-        rx="5.5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1.4"
-      />
-      <rect
-        x="9"
-        y="17"
-        width="42"
-        height="30"
-        rx="5.5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <line
-        x1="16.5"
-        y1="17.8"
-        x2="16.5"
-        y2="46.2"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1.2"
-      />
-      <line
-        x1="12"
-        y1="24"
-        x2="13.8"
-        y2="24"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <line
-        x1="12"
-        y1="32"
-        x2="13.8"
-        y2="32"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <line
-        x1="12"
-        y1="40"
-        x2="13.8"
-        y2="40"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M29.5 27.4L37.5 32L29.5 36.6V27.4Z"
-        className="fill-slate-700 dark:fill-zinc-200 stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.2"
-        strokeLinejoin="round"
-      />
-      <circle cx="47.5" cy="45.5" r="10.5" className="fill-white dark:fill-zinc-900" />
-      <circle cx="47.5" cy="45.5" r="8.5" className="fill-blue-600 dark:fill-blue-500" />
-      <line
-        x1="44.2"
-        y1="48"
-        x2="44.2"
-        y2="44.5"
-        stroke="white"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-      />
-      <line
-        x1="47.5"
-        y1="49"
-        x2="47.5"
-        y2="42"
-        stroke="white"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-      />
-      <line
-        x1="50.8"
-        y1="48"
-        x2="50.8"
-        y2="44.5"
-        stroke="white"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-      />
+      <rect x="13" y="16" width="38" height="32" rx="4" fill="var(--e-surface)" fillOpacity="0.7" />
+      <path d="M10 22V15C10 13.34 11.34 12 13 12H20" stroke="var(--e-ink)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M44 12H51C52.66 12 54 13.34 54 15V22" stroke="var(--e-ink)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M10 42V49C10 50.66 11.34 52 13 52H20" stroke="var(--e-ink)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M44 52H51C52.66 52 54 50.66 54 49V42" stroke="var(--e-ink)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="19" cy="21" r="2.6" fill="var(--e-accent)" />
+      <line x1="24" y1="21" x2="31" y2="21" stroke="var(--e-stroke-strong)" strokeWidth="1.4" strokeLinecap="round" />
+      <path d="M28 26.5L40 33L28 39.5V26.5Z" fill="var(--e-ink)" stroke="var(--e-ink)" strokeWidth="1.4" strokeLinejoin="round" />
+      <line x1="19" y1="44" x2="45" y2="44" stroke="var(--e-stroke)" strokeWidth="1.25" strokeLinecap="round" />
+      <line x1="19" y1="44" x2="30" y2="44" stroke="var(--e-accent)" strokeWidth="1.65" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
- * #04 Turntable vinyl radar with tonearm and fresh-release signal pulse.
+ * #10 Horizontal tuning band window with vermilion signal cursor for Release Radar.
  */
 export function ReleaseRadarEmblem({ className }: EmblemProps) {
   return (
@@ -674,52 +262,25 @@ export function ReleaseRadarEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
+      <rect x="8" y="20" width="48" height="24" rx="5.5" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <line x1="13" y1="36.5" x2="51" y2="36.5" stroke="var(--e-stroke)" strokeWidth="1.15" />
       <path
-        d="M46 13.5C50.8 17.2 54 23 54 29.5"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeDasharray="3 3.5"
-      />
-      <circle
-        cx="30"
-        cy="34"
-        r="19"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="30"
-        cy="34"
-        r="13.5"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1.15"
-        strokeDasharray="16 5"
-      />
-      <circle
-        cx="30"
-        cy="34"
-        r="7"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.25"
-      />
-      <circle cx="30" cy="34" r="2.2" className="fill-slate-700 dark:fill-zinc-200" />
-      <path
-        d="M48 16L38.5 25.5"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.75"
+        d="M15.5 36.5V31.5M20.5 36.5V28M25.5 36.5V32.5M30.5 36.5V26.5M35.5 36.5V30.5M40.5 36.5V25.5M45.5 36.5V31M49.5 36.5V33"
+        stroke="var(--e-ink)"
+        strokeWidth="1.65"
         strokeLinecap="round"
       />
-      <circle cx="48.5" cy="15.5" r="4.5" className="fill-blue-100 dark:fill-blue-500/20" />
-      <circle cx="48.5" cy="15.5" r="2.6" className="fill-blue-600 dark:fill-blue-400" />
+      <line x1="40.5" y1="12.5" x2="40.5" y2="51.5" stroke="var(--e-accent)" strokeWidth="2" strokeLinecap="round" />
+      <path d="M37.5 11.5H43.5L40.5 15.2Z" fill="var(--e-accent)" />
+      <circle cx="40.5" cy="25.5" r="2.7" fill="var(--e-card)" stroke="var(--e-accent)" strokeWidth="1.8" />
     </svg>
   );
 }
 
 /**
- * #05 Vinyl record compass for Daily Discovery and AI Taste Curator empty states.
+ * #11 Frameless vinyl platter with sculpted floating S-tonearm for Daily Discovery.
  */
 export function DiscoveryCompassEmblem({ className }: EmblemProps) {
   return (
@@ -727,76 +288,33 @@ export function DiscoveryCompassEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <circle cx="32" cy="32" r="21" className="fill-slate-100/80 dark:fill-zinc-800/60" />
-      <circle
-        cx="32"
-        cy="32"
-        r="19.5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
+      <circle cx="27.5" cy="33" r="20.5" fill="var(--e-vinyl-fill)" stroke="var(--e-vinyl-rim)" strokeWidth="1.2" />
+      <circle cx="27.5" cy="33" r="16" stroke="var(--e-vinyl-groove)" strokeWidth="0.95" />
+      <circle cx="27.5" cy="33" r="12" stroke="var(--e-vinyl-groove)" strokeWidth="0.9" strokeDasharray="14 6" />
+      <circle cx="27.5" cy="33" r="6.8" fill="var(--e-accent)" />
+      <circle cx="27.5" cy="33" r="1.8" fill="#ffffff" />
+      <circle cx="52" cy="15.5" r="4.6" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <circle cx="52" cy="15.5" r="1.7" fill="var(--e-ink)" />
+      <path d="M52 20.1L50.8 33.8C50.3 38 47.7 41 43.4 42.6" stroke="var(--e-ink)" strokeWidth="2" strokeLinecap="round" />
+      <rect
+        x="38.2"
+        y="40.8"
+        width="6.5"
+        height="3.5"
+        rx="1.2"
+        transform="rotate(-24 38.2 40.8)"
+        fill="var(--e-card)"
+        stroke="var(--e-ink)"
+        strokeWidth="1.45"
       />
-      <line
-        x1="32"
-        y1="15.5"
-        x2="32"
-        y2="18.2"
-        className="stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
-      <line
-        x1="32"
-        y1="45.8"
-        x2="32"
-        y2="48.5"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
-      <line
-        x1="15.5"
-        y1="32"
-        x2="18.2"
-        y2="32"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
-      <line
-        x1="45.8"
-        y1="32"
-        x2="48.5"
-        y2="32"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
-      <circle
-        cx="32"
-        cy="32"
-        r="13"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1"
-      />
-      <path
-        d="M40.5 23.5L35 35L23.5 40.5L29 29L40.5 23.5Z"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.4"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M40.5 23.5L35 35L29 29L40.5 23.5Z"
-        className="fill-blue-600 dark:fill-blue-400"
-      />
-      <circle cx="32" cy="32" r="2.2" className="fill-white dark:fill-zinc-900" />
     </svg>
   );
 }
 
 /**
- * #06 Minimalist artist portrait sleeve with sliding vinyl record.
+ * #12 Square portrait sleeve with a sliding matte vinyl disc for Artist views.
  */
 export function ArtistVinylEmblem({ className }: EmblemProps) {
   return (
@@ -804,57 +322,23 @@ export function ArtistVinylEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <circle
-        cx="41"
-        cy="32"
-        r="14.5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="41"
-        cy="32"
-        r="9.5"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1"
-      />
-      <circle
-        cx="41"
-        cy="32"
-        r="4.5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.2"
-      />
-      <rect
-        x="11"
-        y="16"
-        width="31"
-        height="32"
-        rx="5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="26.5"
-        cy="27.5"
-        r="4.5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.5"
-      />
-      <path
-        d="M18.5 41.5C19.5 36.8 22.6 34.5 26.5 34.5C30.4 34.5 33.5 36.8 34.5 41.5"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
+      <circle cx="40.5" cy="32" r="15.5" fill="var(--e-vinyl-fill)" stroke="var(--e-vinyl-rim)" strokeWidth="1.15" />
+      <circle cx="40.5" cy="32" r="11.5" stroke="var(--e-vinyl-groove)" strokeWidth="0.95" />
+      <circle cx="40.5" cy="32" r="5.5" fill="var(--e-accent)" />
+      <circle cx="40.5" cy="32" r="1.5" fill="#ffffff" />
+      <rect x="9" y="15" width="33" height="34" rx="4.5" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <circle cx="25.5" cy="28.5" r="7.5" fill="var(--e-surface)" />
+      <circle cx="25.5" cy="26.5" r="2.7" fill="var(--e-ink)" />
+      <path d="M20.8 34C21.8 31.6 23.5 30.6 25.5 30.6C27.5 30.6 29.2 31.6 30.2 34" stroke="var(--e-ink)" strokeWidth="1.65" strokeLinecap="round" />
+      <line x1="17.5" y1="41.5" x2="33.5" y2="41.5" stroke="var(--e-stroke-strong)" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
- * #07 Ephemeral archive box with peeking vinyl and docked clock seal.
+ * #13 Clean minimalist analog cassette tape for Ephemeral Archive.
  */
 export function EphemeralArchiveEmblem({ className }: EmblemProps) {
   return (
@@ -862,66 +346,23 @@ export function EphemeralArchiveEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <circle
-        cx="30"
-        cy="24"
-        r="13"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="30"
-        cy="24"
-        r="4.2"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.2"
-      />
-      <rect
-        x="10"
-        y="24"
-        width="40"
-        height="7"
-        rx="2.5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <path
-        d="M13 31H47V46C47 48.2 45.2 50 43 50H17C14.8 50 13 48.2 13 46V31Z"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <rect
-        x="24"
-        y="37"
-        width="12"
-        height="4"
-        rx="2"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.2"
-      />
-      <circle cx="46.5" cy="45.5" r="10.5" className="fill-white dark:fill-zinc-900" />
-      <circle
-        cx="46.5"
-        cy="45.5"
-        r="8.5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.5"
-      />
-      <path
-        d="M46.5 41.5V45.8L49.4 47.5"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <rect x="8" y="16" width="48" height="32" rx="5.5" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <rect x="13" y="21" width="38" height="3.6" rx="1.8" fill="var(--e-accent)" />
+      <rect x="17" y="28.5" width="30" height="9.5" rx="4.75" fill="var(--e-vinyl-fill)" stroke="var(--e-vinyl-rim)" strokeWidth="0.85" />
+      <circle cx="23.5" cy="33.25" r="2.7" fill="var(--e-label-light)" />
+      <circle cx="40.5" cy="33.25" r="2.7" fill="var(--e-label-light)" />
+      <line x1="27.5" y1="33.25" x2="36.5" y2="33.25" stroke="var(--e-vinyl-groove)" strokeWidth="1.2" />
+      <path d="M19 48L22 41.5H42L45 48" fill="var(--e-surface)" stroke="var(--e-ink)" strokeWidth="1.45" strokeLinejoin="round" />
+      <circle cx="26.5" cy="45" r="1.2" fill="var(--e-ink)" />
+      <circle cx="37.5" cy="45" r="1.2" fill="var(--e-ink)" />
     </svg>
   );
 }
 
 /**
- * #08 Three-channel Hi-Fi fader console for Smart Dynamic Playlists.
+ * #14 Open 3-channel studio faders without outer box for Smart Dynamic Playlists.
  */
 export function SmartFilterEmblem({ className }: EmblemProps) {
   return (
@@ -929,104 +370,26 @@ export function SmartFilterEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <rect
-        x="11"
-        y="13"
-        width="42"
-        height="38"
-        rx="7"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <line
-        x1="22"
-        y1="21"
-        x2="22"
-        y2="43"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <line
-        x1="32"
-        y1="21"
-        x2="32"
-        y2="43"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <line
-        x1="42"
-        y1="21"
-        x2="42"
-        y2="43"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <line
-        x1="22"
-        y1="30"
-        x2="22"
-        y2="43"
-        className="stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <line
-        x1="32"
-        y1="25"
-        x2="32"
-        y2="43"
-        className="stroke-blue-600 dark:stroke-blue-400"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <line
-        x1="42"
-        y1="35"
-        x2="42"
-        y2="43"
-        className="stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <rect
-        x="18.5"
-        y="27.5"
-        width="7"
-        height="4.5"
-        rx="1.5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.5"
-      />
-      <rect
-        x="28.5"
-        y="23"
-        width="7"
-        height="4.5"
-        rx="1.5"
-        className="fill-blue-600 dark:fill-blue-400 stroke-blue-600 dark:stroke-blue-400"
-        strokeWidth="1.2"
-      />
-      <rect
-        x="38.5"
-        y="33"
-        width="7"
-        height="4.5"
-        rx="1.5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.5"
-      />
+      <rect x="14.5" y="12" width="3" height="40" rx="1.5" fill="var(--e-track)" />
+      <rect x="30.5" y="12" width="3" height="40" rx="1.5" fill="var(--e-track)" />
+      <rect x="46.5" y="12" width="3" height="40" rx="1.5" fill="var(--e-track)" />
+      <rect x="14.5" y="34" width="3" height="18" rx="1.5" fill="var(--e-ink)" />
+      <rect x="30.5" y="23" width="3" height="29" rx="1.5" fill="var(--e-accent)" />
+      <rect x="46.5" y="39" width="3" height="13" rx="1.5" fill="var(--e-ink)" />
+      <rect x="10.5" y="29.5" width="11" height="6.8" rx="2.2" fill="var(--e-ink)" />
+      <line x1="13.5" y1="32.9" x2="18.5" y2="32.9" stroke="var(--e-canvas)" strokeWidth="1.3" strokeLinecap="round" />
+      <rect x="26.5" y="19" width="11" height="6.8" rx="2.2" fill="var(--e-accent)" />
+      <line x1="29.5" y1="22.4" x2="34.5" y2="22.4" stroke="#ffffff" strokeWidth="1.35" strokeLinecap="round" />
+      <rect x="42.5" y="35.5" width="11" height="6.8" rx="2.2" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <line x1="45.5" y1="38.9" x2="50.5" y2="38.9" stroke="var(--e-ink)" strokeWidth="1.3" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
- * #09 Diagonal music platform tiles bridged by clean audio patch arcs.
+ * #15 Diagonal 6.35mm audio plugs bridging a vermilion resonance point for Accounts.
  */
 export function AccountsLinkEmblem({ className }: EmblemProps) {
   return (
@@ -1034,64 +397,27 @@ export function AccountsLinkEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <path
-        d="M33 19.5C43 19.5 46.5 23.5 46.5 31"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeDasharray="3.5 3.5"
-      />
-      <path
-        d="M31 44.5C21 44.5 17.5 40.5 17.5 33"
-        className="stroke-blue-600 dark:stroke-blue-400"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <rect
-        x="10"
-        y="10"
-        width="23"
-        height="23"
-        rx="6"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <path
-        d="M20.5 25V17.5L26 16.2V23.5"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="18.7" cy="25" r="1.9" className="fill-slate-700 dark:fill-zinc-200" />
-      <circle cx="24.2" cy="23.5" r="1.9" className="fill-slate-700 dark:fill-zinc-200" />
-      <rect
-        x="31"
-        y="31"
-        width="23"
-        height="23"
-        rx="6"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="42.5"
-        cy="42.5"
-        r="6.5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.35"
-      />
-      <circle cx="42.5" cy="42.5" r="2" className="fill-slate-700 dark:fill-zinc-200" />
-      <circle cx="32" cy="32" r="5" className="fill-white dark:fill-zinc-900" />
-      <circle cx="32" cy="32" r="3.2" className="fill-blue-600 dark:fill-blue-400" />
+      <g transform="rotate(-45 32 32)">
+        <line x1="7" y1="32" x2="12" y2="32" stroke="var(--e-stroke-strong)" strokeWidth="2" strokeLinecap="round" />
+        <rect x="12" y="26.5" width="13.5" height="11" rx="2.8" fill="var(--e-ink)" />
+        <line x1="16.5" y1="29.5" x2="16.5" y2="34.5" stroke="var(--e-canvas)" strokeWidth="1.2" strokeLinecap="round" />
+        <line x1="25.5" y1="32" x2="29.8" y2="32" stroke="var(--e-ink)" strokeWidth="2.6" strokeLinecap="round" />
+        <line x1="52" y1="32" x2="57" y2="32" stroke="var(--e-stroke-strong)" strokeWidth="2" strokeLinecap="round" />
+        <rect x="38.5" y="26.5" width="13.5" height="11" rx="2.8" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+        <line x1="47.5" y1="29.5" x2="47.5" y2="34.5" stroke="var(--e-ink)" strokeWidth="1.2" strokeLinecap="round" />
+        <line x1="34.2" y1="32" x2="38.5" y2="32" stroke="var(--e-ink)" strokeWidth="2.6" strokeLinecap="round" />
+      </g>
+      <circle cx="32" cy="32" r="2.6" fill="var(--e-accent)" />
+      <path d="M23 23A12.5 12.5 0 0 1 28 19.8" stroke="var(--e-accent)" strokeWidth="1.65" strokeLinecap="round" />
+      <path d="M41 41A12.5 12.5 0 0 1 36 44.2" stroke="var(--e-accent)" strokeWidth="1.65" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
- * #10 Minimalist sync log sheet with timeline nodes.
+ * #16 Open vertical timeline spine with active vermilion node for Sync History.
  */
 export function HistoryTimelineEmblem({ className }: EmblemProps) {
   return (
@@ -1099,73 +425,24 @@ export function HistoryTimelineEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <rect
-        x="13"
-        y="12"
-        width="38"
-        height="40"
-        rx="6"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <line
-        x1="22.5"
-        y1="22"
-        x2="22.5"
-        y2="42"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1.4"
-      />
-      <circle cx="22.5" cy="22" r="2.6" className="fill-blue-600 dark:fill-blue-400" />
-      <line
-        x1="29"
-        y1="22"
-        x2="43"
-        y2="22"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-      />
-      <circle
-        cx="22.5"
-        cy="32"
-        r="2.3"
-        className="fill-white dark:fill-zinc-900 stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.5"
-      />
-      <line
-        x1="29"
-        y1="32"
-        x2="40"
-        y2="32"
-        className="stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <circle
-        cx="22.5"
-        cy="42"
-        r="2.3"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <line
-        x1="29"
-        y1="42"
-        x2="37"
-        y2="42"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
+      <line x1="16" y1="15" x2="16" y2="50" stroke="var(--e-stroke-strong)" strokeWidth="1.6" strokeLinecap="round" />
+      <circle cx="16" cy="18" r="4.5" fill="var(--e-accent)" />
+      <circle cx="16" cy="18" r="1.6" fill="#ffffff" />
+      <rect x="25" y="12.5" width="29" height="11" rx="3.5" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <line x1="30.5" y1="18" x2="48" y2="18" stroke="var(--e-ink)" strokeWidth="1.6" strokeLinecap="round" />
+      <circle cx="16" cy="34" r="3.4" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.6" />
+      <rect x="25" y="29" width="24" height="10" rx="3" fill="var(--e-surface)" stroke="var(--e-stroke-strong)" strokeWidth="1.4" />
+      <line x1="30.5" y1="34" x2="43" y2="34" stroke="var(--e-ink)" strokeWidth="1.45" strokeLinecap="round" />
+      <circle cx="16" cy="48.5" r="2.8" fill="var(--e-stroke-strong)" />
+      <line x1="26" y1="48.5" x2="42" y2="48.5" stroke="var(--e-stroke-strong)" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
- * #11 Minimalist listening-trend insights card with smooth spline and peak blue node.
+ * #17 Matte vinyl disc paired with horizontal acoustic telemetry bars for Library & Scrobble Insights.
  */
 export function InsightsSpectrumEmblem({ className }: EmblemProps) {
   return (
@@ -1173,81 +450,28 @@ export function InsightsSpectrumEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <rect
-        x="10"
-        y="13"
-        width="44"
-        height="38"
-        rx="7"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <line
-        x1="17"
-        y1="26"
-        x2="47"
-        y2="26"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1"
-        strokeDasharray="2.5 3"
-      />
-      <line
-        x1="17"
-        y1="35"
-        x2="47"
-        y2="35"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1"
-        strokeDasharray="2.5 3"
-      />
-      <line
-        x1="17"
-        y1="43"
-        x2="47"
-        y2="43"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.3"
-        strokeLinecap="round"
-      />
-      <path
-        d="M18 39C22.5 39 24.5 32 29 32C33.5 32 35.5 23 40 23C43 23 44.8 25.5 46 27V43H18V39Z"
-        className="fill-blue-100/80 dark:fill-blue-500/20"
-      />
-      <path
-        d="M18 39C22.5 39 24.5 32 29 32C33.5 32 35.5 23 40 23C43 23 44.8 25.5 46 27"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-      />
-      <circle
-        cx="18"
-        cy="39"
-        r="2.2"
-        className="fill-white dark:fill-zinc-900 stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="29"
-        cy="32"
-        r="2.2"
-        className="fill-white dark:fill-zinc-900 stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="40"
-        cy="23"
-        r="3"
-        className="fill-blue-600 dark:fill-blue-400 stroke-white dark:stroke-zinc-900"
-        strokeWidth="1.4"
-      />
+      <circle cx="24" cy="32" r="16.5" fill="var(--e-vinyl-fill)" stroke="var(--e-vinyl-rim)" strokeWidth="1.2" />
+      <circle cx="24" cy="32" r="12.2" stroke="var(--e-vinyl-groove)" strokeWidth="0.95" />
+      <circle cx="24" cy="32" r="8.5" stroke="var(--e-vinyl-groove)" strokeWidth="0.9" strokeDasharray="10 5" />
+      <circle cx="24" cy="32" r="5" fill="var(--e-label-light)" />
+      <circle cx="24" cy="32" r="1.6" fill="var(--e-vinyl-fill)" />
+      <rect x="26" y="13" width="30" height="38" rx="5" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <rect x="31.5" y="20" width="19" height="3.6" rx="1.8" fill="var(--e-track)" />
+      <rect x="31.5" y="20" width="15" height="3.6" rx="1.8" fill="var(--e-accent)" />
+      <rect x="31.5" y="28" width="19" height="3.6" rx="1.8" fill="var(--e-track)" />
+      <rect x="31.5" y="28" width="18" height="3.6" rx="1.8" fill="var(--e-ink)" />
+      <rect x="31.5" y="36" width="19" height="3.6" rx="1.8" fill="var(--e-track)" />
+      <rect x="31.5" y="36" width="11.5" height="3.6" rx="1.8" fill="var(--e-ink)" />
+      <rect x="31.5" y="43.5" width="19" height="2.4" rx="1.2" fill="var(--e-track)" />
+      <rect x="31.5" y="43.5" width="8" height="2.4" rx="1.2" fill="var(--e-stroke-strong)" />
     </svg>
   );
 }
 
 /**
- * #12 Chapter scrubber and tracklist card for Video Chapters & Playlist Transfer.
+ * #18 Filmstrip-header cue sheet for Video Chapter Extraction & Playlist Transfer.
  */
 export function ChapterTracklistEmblem({ className }: EmblemProps) {
   return (
@@ -1255,103 +479,26 @@ export function ChapterTracklistEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <rect
-        x="11"
-        y="13"
-        width="42"
-        height="38"
-        rx="6"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <line
-        x1="17"
-        y1="22"
-        x2="47"
-        y2="22"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <line
-        x1="17"
-        y1="22"
-        x2="31"
-        y2="22"
-        className="stroke-blue-600 dark:stroke-blue-400"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <circle cx="24" cy="22" r="2" className="fill-blue-600 dark:fill-blue-400" />
-      <circle
-        cx="37"
-        cy="22"
-        r="2"
-        className="fill-white dark:fill-zinc-900 stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.4"
-      />
-      <rect
-        x="17"
-        y="29"
-        width="7"
-        height="3.5"
-        rx="1.2"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1"
-      />
-      <line
-        x1="27.5"
-        y1="30.8"
-        x2="46"
-        y2="30.8"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <rect
-        x="17"
-        y="36.5"
-        width="7"
-        height="3.5"
-        rx="1.2"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1"
-      />
-      <line
-        x1="27.5"
-        y1="38.3"
-        x2="43"
-        y2="38.3"
-        className="stroke-slate-500 dark:stroke-zinc-400"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <rect
-        x="17"
-        y="44"
-        width="7"
-        height="3.5"
-        rx="1.2"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1"
-      />
-      <line
-        x1="27.5"
-        y1="45.8"
-        x2="39"
-        y2="45.8"
-        className="stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
+      <rect x="11" y="11" width="42" height="42" rx="5.5" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.55" />
+      <path d="M11 16.5C11 13.46 13.46 11 16.5 11H47.5C50.54 11 53 13.46 53 16.5V21H11V16.5Z" fill="var(--e-ink)" />
+      <rect x="16" y="14.7" width="4" height="2.6" rx="0.8" fill="var(--e-canvas)" fillOpacity="0.85" />
+      <rect x="24" y="14.7" width="4" height="2.6" rx="0.8" fill="var(--e-canvas)" fillOpacity="0.85" />
+      <rect x="32" y="14.7" width="4" height="2.6" rx="0.8" fill="var(--e-canvas)" fillOpacity="0.85" />
+      <rect x="40" y="14.7" width="4" height="2.6" rx="0.8" fill="var(--e-canvas)" fillOpacity="0.85" />
+      <circle cx="19" cy="29" r="2.3" fill="var(--e-accent)" />
+      <line x1="25" y1="29" x2="45" y2="29" stroke="var(--e-ink)" strokeWidth="1.65" strokeLinecap="round" />
+      <circle cx="19" cy="37" r="1.9" fill="var(--e-stroke-strong)" />
+      <line x1="25" y1="37" x2="41" y2="37" stroke="var(--e-stroke-strong)" strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx="19" cy="45" r="1.9" fill="var(--e-stroke)" />
+      <line x1="25" y1="45" x2="37" y2="45" stroke="var(--e-stroke)" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
- * #13 Layered video-to-music extraction card for Music Purifier.
+ * #19 Video frame purified into a foreground matte vinyl disc for AI Music Purifier.
  */
 export function MusicPurifierEmblem({ className }: EmblemProps) {
   return (
@@ -1359,43 +506,22 @@ export function MusicPurifierEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <rect
-        x="9"
-        y="12"
-        width="32"
-        height="25"
-        rx="5.5"
-        className="fill-slate-100 dark:fill-zinc-800 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <path d="M19.5 20.5L26 24.2L19.5 27.9V20.5Z" className="fill-slate-400 dark:fill-zinc-500" />
-      <rect
-        x="23"
-        y="22"
-        width="32"
-        height="31"
-        rx="6"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <path
-        d="M36 42.5V32.5L45 30.5V40.5"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="33.7" cy="42.5" r="2.4" className="fill-slate-700 dark:fill-zinc-200" />
-      <circle cx="42.7" cy="40.5" r="2.4" className="fill-slate-700 dark:fill-zinc-200" />
-      <circle cx="49" cy="28" r="2.2" className="fill-blue-600 dark:fill-blue-400" />
+      <rect x="9" y="12" width="34" height="25" rx="4.5" fill="var(--e-surface)" stroke="var(--e-ink)" strokeWidth="1.45" />
+      <path d="M22.5 20.5L29.5 24.5L22.5 28.5V20.5Z" fill="var(--e-stroke-strong)" />
+      <circle cx="38" cy="37" r="16" fill="var(--e-vinyl-fill)" stroke="var(--e-canvas)" strokeWidth="2.2" />
+      <circle cx="38" cy="37" r="15.4" stroke="var(--e-vinyl-rim)" strokeWidth="1" />
+      <circle cx="38" cy="37" r="11.5" stroke="var(--e-vinyl-groove)" strokeWidth="0.95" />
+      <circle cx="38" cy="37" r="5.6" fill="var(--e-accent)" />
+      <circle cx="38" cy="37" r="1.6" fill="#ffffff" />
+      <path d="M51 11.5Q51 16.5 56 16.5Q51 16.5 51 21.5Q51 16.5 46 16.5Q51 16.5 51 11.5Z" fill="var(--e-accent)" />
     </svg>
   );
 }
 
 /**
- * #14 Minimalist vinyl magnifier for empty search/filter/lyrics states.
+ * #20 Minimalist loupe over quiet vinyl grooves for Search / Empty Lookup states.
  */
 export function SearchEmptyEmblem({ className }: EmblemProps) {
   return (
@@ -1403,31 +529,14 @@ export function SearchEmptyEmblem({ className }: EmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      className={cn('size-16 select-none', className)}
+      className={cn('ts-emblem size-16 select-none', className)}
     >
-      <circle cx="29" cy="29" r="16" className="fill-slate-100/80 dark:fill-zinc-800/60" />
-      <circle
-        cx="29"
-        cy="29"
-        r="13.5"
-        className="fill-white dark:fill-zinc-900 stroke-slate-300 dark:stroke-zinc-600"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="29"
-        cy="29"
-        r="8"
-        className="stroke-slate-200 dark:stroke-zinc-700"
-        strokeWidth="1.15"
-        strokeDasharray="9 4"
-      />
-      <circle cx="29" cy="29" r="2.2" className="fill-slate-400 dark:fill-zinc-500" />
-      <path
-        d="M39 39L49.5 49.5"
-        className="stroke-slate-700 dark:stroke-zinc-200"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-      />
+      <line x1="40.5" y1="40.5" x2="52" y2="52" stroke="var(--e-ink)" strokeWidth="4.5" strokeLinecap="round" />
+      <line x1="47.5" y1="47.5" x2="52" y2="52" stroke="var(--e-accent)" strokeWidth="4.5" strokeLinecap="round" />
+      <circle cx="28" cy="28" r="17" fill="var(--e-card)" stroke="var(--e-ink)" strokeWidth="1.75" />
+      <path d="M18.5 25A10 10 0 0 1 32 18.8" stroke="var(--e-stroke-strong)" strokeWidth="1.35" strokeLinecap="round" />
+      <path d="M22.5 34.5A8.5 8.5 0 0 0 36 29.5" stroke="var(--e-stroke)" strokeWidth="1.25" strokeLinecap="round" />
+      <circle cx="28" cy="28" r="2.6" fill="var(--e-surface)" stroke="var(--e-stroke-strong)" strokeWidth="1.3" />
     </svg>
   );
 }

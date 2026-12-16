@@ -52,11 +52,11 @@ export function PageHeader({ title, description, actions, className }: PageHeade
       )}
     >
       <div className="min-w-0 space-y-1">
-        <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
+        <h1 className="text-xl font-semibold tracking-tight text-stone-900 dark:text-zinc-100">
           {title}
         </h1>
         {description && (
-          <p className="text-xs leading-relaxed text-slate-500 dark:text-zinc-400 max-w-2xl">
+          <p className="text-xs leading-relaxed text-stone-500 dark:text-zinc-400 max-w-2xl">
             {description}
           </p>
         )}
@@ -99,7 +99,7 @@ export function PageTabs<T extends string>({
       <div
         role="tablist"
         aria-label={ariaLabel}
-        className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 max-w-full"
+        className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-stone-100/90 dark:bg-zinc-900 border border-stone-200/70 dark:border-zinc-800 max-w-full"
       >
         {options.map((opt) => {
           const Icon = opt.icon;
@@ -112,10 +112,10 @@ export function PageTabs<T extends string>({
               aria-selected={active}
               onClick={() => onChange(opt.value)}
               className={cn(
-                'inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
+                'inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[13px] font-medium transition-all cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d85a2b]/30 dark:focus-visible:ring-[#e26d3f]/35',
                 active
-                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs ring-1 ring-slate-200/80 dark:ring-zinc-700'
-                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200 hover:bg-white/60 dark:hover:bg-zinc-800/50',
+                  ? 'bg-white dark:bg-zinc-800 text-stone-900 dark:text-zinc-100 font-semibold shadow-2xs ring-1 ring-stone-200/80 dark:ring-zinc-700'
+                  : 'text-stone-500 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-200 hover:bg-white/60 dark:hover:bg-zinc-800/50',
               )}
             >
               {Icon && (
@@ -123,8 +123,8 @@ export function PageTabs<T extends string>({
                   className={cn(
                     'size-3.5 shrink-0',
                     active
-                      ? 'text-blue-600 dark:text-blue-400'
-                      : 'text-slate-400 dark:text-zinc-500',
+                      ? 'text-stone-900 dark:text-zinc-100'
+                      : 'text-stone-400 dark:text-zinc-500',
                   )}
                 />
               )}
@@ -135,8 +135,8 @@ export function PageTabs<T extends string>({
                     className={cn(
                       'inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full text-[11px] font-mono font-medium tabular-nums leading-none transition-colors',
                       active
-                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
-                        : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400',
+                        ? 'bg-stone-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                        : 'bg-stone-200/75 dark:bg-zinc-800 text-stone-600 dark:text-zinc-400',
                     )}
                   >
                     {opt.badge}
@@ -168,9 +168,9 @@ export function Card({ children, className, padded = false, divided = false }: C
   return (
     <div
       className={cn(
-        'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl shadow-xs',
+        'bg-white dark:bg-zinc-900/95 border border-stone-200/85 dark:border-zinc-800 rounded-2xl shadow-2xs',
         padded && 'p-4 sm:p-5',
-        divided && 'divide-y divide-slate-200 dark:divide-zinc-800',
+        divided && 'divide-y divide-stone-200/75 dark:divide-zinc-800',
         className,
       )}
     >
@@ -200,22 +200,22 @@ export function CardHeader({
     <div
       className={cn(
         'px-4 py-3.5 sm:px-5 flex items-center justify-between gap-3',
-        !noBorder && 'border-b border-slate-200 dark:border-zinc-800',
+        !noBorder && 'border-b border-stone-200/70 dark:border-zinc-800/80',
         className,
       )}
     >
       <div className="flex items-center gap-3 min-w-0">
         {icon && (
-          <div className="size-8 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 grid place-items-center shrink-0">
+          <div className="size-8 rounded-lg bg-stone-100/90 dark:bg-zinc-800/80 text-stone-600 dark:text-zinc-300 grid place-items-center shrink-0">
             {icon}
           </div>
         )}
         <div className="min-w-0 space-y-0.5">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
+          <h2 className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
             {title}
           </h2>
           {description && (
-            <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed max-w-2xl">
+            <p className="text-xs text-stone-500 dark:text-zinc-400 leading-relaxed max-w-2xl">
               {description}
             </p>
           )}
@@ -249,7 +249,7 @@ export function CardFooter({
     <div
       className={cn(
         'px-4 py-3 sm:px-5 flex items-center justify-end gap-2',
-        !noBorder && 'border-t border-slate-200 dark:border-zinc-800',
+        !noBorder && 'border-t border-stone-200/70 dark:border-zinc-800/80',
         className,
       )}
     >
@@ -275,18 +275,18 @@ export function StatCard({ label, value, meta, icon, onClick, className }: StatC
   const inner = (
     <>
       <div className="min-w-0 space-y-1">
-        <div className="text-xs font-medium text-slate-500 dark:text-zinc-400 truncate">
+        <div className="text-xs font-medium text-stone-500 dark:text-zinc-400 truncate">
           {label}
         </div>
-        <div className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-zinc-100 tabular-nums">
+        <div className="text-2xl font-semibold tracking-tight text-stone-900 dark:text-zinc-100 tabular-nums">
           {value}
         </div>
         {meta && (
-          <div className="text-xs font-mono text-slate-500 dark:text-zinc-400 truncate">{meta}</div>
+          <div className="text-xs font-mono text-stone-500 dark:text-zinc-400 truncate">{meta}</div>
         )}
       </div>
       {icon && (
-        <div className="size-9 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 grid place-items-center shrink-0">
+        <div className="size-9 rounded-xl bg-stone-100/90 dark:bg-zinc-800/80 text-stone-600 dark:text-zinc-300 grid place-items-center shrink-0">
           {icon}
         </div>
       )}
@@ -294,7 +294,7 @@ export function StatCard({ label, value, meta, icon, onClick, className }: StatC
   );
 
   const baseClass =
-    'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl shadow-xs p-4 sm:p-5 flex items-start justify-between gap-3 w-full text-left';
+    'bg-white dark:bg-zinc-900/95 border border-stone-200/85 dark:border-zinc-800 rounded-2xl shadow-2xs p-4 sm:p-5 flex items-start justify-between gap-3 w-full text-left';
 
   if (onClick) {
     return (
@@ -303,7 +303,7 @@ export function StatCard({ label, value, meta, icon, onClick, className }: StatC
         onClick={onClick}
         className={cn(
           baseClass,
-          'cursor-pointer hover:border-slate-300 dark:hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
+          'cursor-pointer hover:border-stone-300 dark:hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d85a2b]/30 dark:focus-visible:ring-[#e26d3f]/35',
           className,
         )}
       >
@@ -331,15 +331,15 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const BUTTON_VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    'bg-blue-600 text-white hover:bg-blue-700 active:bg-blue-800 dark:bg-blue-500 dark:hover:bg-blue-400 dark:active:bg-blue-600 shadow-xs',
+    'bg-stone-900 text-white hover:bg-stone-800 active:bg-stone-950 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white dark:active:bg-zinc-200 shadow-2xs',
   secondary:
-    'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-100 hover:bg-slate-50 dark:hover:bg-zinc-800 hover:border-slate-300 dark:hover:border-zinc-600 shadow-xs',
+    'bg-white dark:bg-zinc-900 border border-stone-200/90 dark:border-zinc-700 text-stone-800 dark:text-zinc-100 hover:bg-stone-50 dark:hover:bg-zinc-800 hover:border-stone-300 dark:hover:border-zinc-600 shadow-2xs',
   ghost:
-    'bg-transparent text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-800',
+    'bg-transparent text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-100 hover:bg-stone-200/55 dark:hover:bg-zinc-800',
   danger:
-    'bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800 dark:bg-rose-600 dark:hover:bg-rose-500 shadow-xs',
+    'bg-rose-600/95 text-white hover:bg-rose-700 active:bg-rose-800 dark:bg-rose-600 dark:hover:bg-rose-500 shadow-2xs',
   'danger-soft':
-    'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border border-rose-200/70 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-950',
+    'bg-rose-50/75 dark:bg-rose-950/45 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-900/50 hover:bg-rose-100/80 dark:hover:bg-rose-950/75',
 };
 
 const BUTTON_SIZE_CLASSES: Record<ButtonSize, string> = {
@@ -377,7 +377,7 @@ export function Button({
       className={cn(
         'inline-flex items-center justify-center font-medium whitespace-nowrap shrink-0',
         'transition-transform duration-100 ease-out active:scale-[0.98] disabled:active:scale-100',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d85a2b]/30 dark:focus-visible:ring-[#e26d3f]/35',
         'disabled:opacity-50 disabled:cursor-not-allowed',
         BUTTON_VARIANT_CLASSES[variant],
         iconOnly ? BUTTON_ICON_ONLY_CLASSES[size] : BUTTON_SIZE_CLASSES[size],
@@ -398,7 +398,7 @@ export function Button({
 export type ControlSize = 'sm' | 'md' | 'lg';
 
 const CONTROL_BASE =
-  'w-full bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-700 hover:border-slate-300 dark:hover:border-zinc-600 focus-visible:border-blue-500 dark:focus-visible:border-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/20 rounded-lg text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 disabled:opacity-50 disabled:cursor-not-allowed';
+  'w-full bg-white dark:bg-zinc-950 border border-stone-200/90 dark:border-zinc-700 hover:border-stone-300 dark:hover:border-zinc-600 focus-visible:border-[#c84d20]/70 dark:focus-visible:border-[#e26d3f]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d85a2b]/20 dark:focus-visible:ring-[#e26d3f]/25 rounded-lg text-stone-900 dark:text-zinc-100 placeholder:text-stone-400 dark:placeholder:text-zinc-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors';
 
 const CONTROL_SIZE_CLASSES: Record<ControlSize, string> = {
   sm: 'h-8 px-2.5 text-xs',
@@ -441,6 +441,7 @@ export function Textarea({ mono = false, className, ...rest }: TextareaProps) {
 export interface SelectOption {
   value: string;
   label: string;
+  group?: string;
   icon?: ReactNode;
   badge?: string;
   disabled?: boolean;
@@ -470,14 +471,31 @@ function extractText(node: ReactNode): string {
   return '';
 }
 
-function parseOptionChildren(children: ReactNode): SelectOption[] {
+function parseOptionChildren(
+  children: ReactNode,
+  group?: string,
+  groupDisabled = false,
+): SelectOption[] {
   const result: SelectOption[] = [];
   Children.forEach(children, (child) => {
     if (!isValidElement(child)) return;
     if (child.type === Fragment || child.type === 'optgroup') {
       result.push(
-        ...parseOptionChildren((child as ReactElement<{ children?: ReactNode }>).props.children),
+        ...parseOptionChildren(
+          (child as ReactElement<{ children?: ReactNode }>).props.children,
+          group,
+          groupDisabled,
+        ),
       );
+      return;
+    }
+    if (child.type === 'optgroup') {
+      const props = (
+        child as ReactElement<{ label?: string; disabled?: boolean; children?: ReactNode }>
+      ).props;
+      const nextGroup = props.label?.trim() || group;
+      const nextDisabled = groupDisabled || Boolean(props.disabled);
+      result.push(...parseOptionChildren(props.children, nextGroup, nextDisabled));
       return;
     }
     if (child.type === 'option') {
@@ -486,7 +504,12 @@ function parseOptionChildren(children: ReactNode): SelectOption[] {
       ).props;
       const label = extractText(props.children).trim();
       const value = props.value !== undefined ? String(props.value) : label;
-      result.push({ value, label, disabled: Boolean(props.disabled) });
+      result.push({
+        value,
+        label,
+        ...(group ? { group } : {}),
+        disabled: groupDisabled || Boolean(props.disabled),
+      });
     }
   });
   return result;
@@ -664,7 +687,7 @@ export function Select({
           CONTROL_BASE,
           CONTROL_SIZE_CLASSES[size],
           'flex items-center justify-between gap-2 text-left cursor-pointer',
-          open && 'border-blue-500 dark:border-blue-400 ring-2 ring-blue-500/20',
+          open && 'border-[#c84d20]/70 dark:border-[#e26d3f]/70 ring-2 ring-[#d85a2b]/20 dark:ring-[#e26d3f]/25',
           mono && 'font-mono',
           className,
         )}
@@ -679,22 +702,22 @@ export function Select({
             className={cn(
               'truncate',
               isPlaceholder
-                ? 'text-slate-400 dark:text-zinc-500'
-                : 'text-slate-900 dark:text-zinc-100',
+                ? 'text-stone-400 dark:text-zinc-500'
+                : 'text-stone-900 dark:text-zinc-100',
             )}
           >
             {displayLabel}
           </span>
           {selectedOption?.badge && (
-            <span className="text-[10.5px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 shrink-0 leading-none">
+            <span className="text-[10.5px] font-mono uppercase px-1.5 py-0.5 rounded bg-stone-100 dark:bg-zinc-800 text-stone-500 dark:text-zinc-400 shrink-0 leading-none">
               {selectedOption.badge}
             </span>
           )}
         </span>
         <ChevronDown
           className={cn(
-            'size-3.5 text-slate-400 dark:text-zinc-500 shrink-0 transition-transform duration-150 ease-out',
-            open && 'rotate-180 text-slate-700 dark:text-zinc-200',
+            'size-3.5 text-stone-400 dark:text-zinc-500 shrink-0 transition-transform duration-150 ease-out',
+            open && 'rotate-180 text-stone-700 dark:text-zinc-200',
           )}
           aria-hidden="true"
         />
@@ -716,61 +739,82 @@ export function Select({
               bottom: menuPos.openUpward ? `${window.innerHeight - menuPos.top}px` : undefined,
             }}
             className={cn(
-              'z-[100] rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 shadow-lg p-1 max-h-64 overflow-y-auto',
+              'z-[100] rounded-xl bg-white dark:bg-zinc-900 border border-stone-200/90 dark:border-zinc-700 shadow-lg p-1 max-h-64 overflow-y-auto',
               menuPos.openUpward ? 'animate-ts-popover-up' : 'animate-ts-popover-down',
             )}
           >
             {parsedOptions.length === 0 ? (
-              <div className="px-2.5 py-2 text-xs text-slate-400 dark:text-zinc-500 text-center">
+              <div className="px-2.5 py-2 text-xs text-stone-400 dark:text-zinc-500 text-center">
                 {t('ui.noOptions')}
               </div>
             ) : (
               parsedOptions.map((opt, idx) => {
                 const selected = opt.value === currentValue;
                 const highlighted = idx === highlightedIndex;
+                const prevGroup = idx > 0 ? parsedOptions[idx - 1]?.group : undefined;
+                const showGroupHeader = Boolean(opt.group && opt.group !== prevGroup);
+                const showTrailingDivider = Boolean(!opt.group && prevGroup);
                 return (
-                  <button
-                    key={`${opt.value}-${idx}`}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    disabled={opt.disabled}
-                    onMouseEnter={() => setHighlightedIndex(idx)}
-                    onClick={() => !opt.disabled && commitValue(opt.value)}
-                    className={cn(
-                      'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13px] text-left cursor-pointer',
-                      mono && 'font-mono text-xs',
-                      opt.disabled && 'opacity-45 cursor-not-allowed',
-                      highlighted &&
-                        !opt.disabled &&
-                        'bg-slate-100 dark:bg-zinc-800 text-slate-900 dark:text-zinc-100',
-                      !highlighted &&
-                        (selected
-                          ? 'text-slate-900 dark:text-zinc-100'
-                          : 'text-slate-700 dark:text-zinc-300'),
-                      selected && 'font-medium',
+                  <Fragment key={`${opt.value}-${idx}`}>
+                    {showGroupHeader && (
+                      <div
+                        role="presentation"
+                        className={cn(
+                          'px-2.5 pb-1 text-[11px] font-medium text-stone-400 dark:text-zinc-500 select-none',
+                          idx === 0 ? 'pt-1' : 'pt-2 mt-1 border-t border-stone-100 dark:border-zinc-800',
+                        )}
+                      >
+                        {opt.group}
+                      </div>
                     )}
-                  >
-                    <span className="flex items-center gap-2 min-w-0 flex-1">
-                      {opt.icon && (
-                        <span className="shrink-0 flex items-center" aria-hidden="true">
-                          {opt.icon}
-                        </span>
-                      )}
-                      <span className="truncate">{opt.label}</span>
-                      {opt.badge && (
-                        <span className="text-[10.5px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 shrink-0 leading-none">
-                          {opt.badge}
-                        </span>
-                      )}
-                    </span>
-                    {selected && (
-                      <Check
-                        className="size-3.5 text-blue-600 dark:text-blue-400 shrink-0"
-                        aria-hidden="true"
+                    {showTrailingDivider && (
+                      <div
+                        role="separator"
+                        className="my-1 border-t border-stone-100 dark:border-zinc-800"
                       />
                     )}
-                  </button>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      disabled={opt.disabled}
+                      onMouseEnter={() => setHighlightedIndex(idx)}
+                      onClick={() => !opt.disabled && commitValue(opt.value)}
+                      className={cn(
+                        'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13px] text-left cursor-pointer',
+                        mono && 'font-mono text-xs',
+                        opt.disabled && 'opacity-45 cursor-not-allowed',
+                        highlighted &&
+                          !opt.disabled &&
+                          'bg-stone-100 dark:bg-zinc-800 text-stone-900 dark:text-zinc-100',
+                        !highlighted &&
+                          (selected
+                            ? 'text-stone-900 dark:text-zinc-100'
+                            : 'text-stone-700 dark:text-zinc-300'),
+                        selected && 'font-medium',
+                      )}
+                    >
+                      <span className="flex items-center gap-2 min-w-0 flex-1">
+                        {opt.icon && (
+                          <span className="shrink-0 flex items-center" aria-hidden="true">
+                            {opt.icon}
+                          </span>
+                        )}
+                        <span className="truncate">{opt.label}</span>
+                        {opt.badge && (
+                          <span className="text-[10.5px] font-mono uppercase px-1.5 py-0.5 rounded bg-stone-100 dark:bg-zinc-800 text-stone-500 dark:text-zinc-400 shrink-0 leading-none">
+                            {opt.badge}
+                          </span>
+                        )}
+                      </span>
+                      {selected && (
+                        <Check
+                          className="size-3.5 text-stone-900 dark:text-zinc-100 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  </Fragment>
                 );
               })
             )}
@@ -805,7 +849,7 @@ export function FormField({
       <div className="flex items-center justify-between gap-2 min-h-7">
         <label
           htmlFor={htmlFor}
-          className="block text-xs font-medium text-slate-700 dark:text-zinc-300"
+          className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
         >
           {label}
         </label>
@@ -816,7 +860,7 @@ export function FormField({
         <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
       ) : (
         help && (
-          <p className="text-xs leading-relaxed text-slate-500 dark:text-zinc-400 max-w-2xl">
+          <p className="text-xs leading-relaxed text-stone-500 dark:text-zinc-400 max-w-2xl">
             {help}
           </p>
         )
@@ -925,15 +969,15 @@ export function TimePicker({
           'w-full inline-flex items-center justify-between gap-2 rounded-lg border bg-white dark:bg-zinc-900 font-mono tabular-nums transition-colors cursor-pointer select-none',
           size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-[34px] px-3 text-[13px]',
           open
-            ? 'border-blue-500 ring-2 ring-blue-500/20 text-slate-900 dark:text-zinc-100'
-            : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700 text-slate-900 dark:text-zinc-100',
+            ? 'border-[#c84d20]/70 dark:border-[#e26d3f]/70 ring-2 ring-[#d85a2b]/20 dark:ring-[#e26d3f]/25 text-stone-900 dark:text-zinc-100'
+            : 'border-stone-200/90 dark:border-zinc-800 hover:border-stone-300 dark:hover:border-zinc-700 text-stone-900 dark:text-zinc-100',
           disabled && 'opacity-50 cursor-not-allowed',
         )}
       >
         <span>
           {hour}:{minute}
         </span>
-        <Clock className="size-3.5 text-slate-400 dark:text-zinc-500 shrink-0" />
+        <Clock className="size-3.5 text-stone-400 dark:text-zinc-500 shrink-0" />
       </button>
 
       {open &&
@@ -943,11 +987,11 @@ export function TimePicker({
           <div
             ref={popoverRef}
             style={{ top: pos.top, left: pos.left, width: pos.width }}
-            className="fixed z-50 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg p-2"
+            className="fixed z-50 rounded-xl border border-stone-200/90 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg p-2"
           >
             <div className="grid grid-cols-2 gap-1.5">
               <div className="space-y-1">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-zinc-500 text-center py-0.5">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-stone-400 dark:text-zinc-500 text-center py-0.5">
                   HH
                 </div>
                 <div className="max-h-48 overflow-y-auto space-y-0.5 pr-0.5">
@@ -961,8 +1005,8 @@ export function TimePicker({
                         className={cn(
                           'w-full h-7 rounded-md text-xs font-mono tabular-nums transition-colors cursor-pointer',
                           selected
-                            ? 'bg-blue-600 text-white font-semibold'
-                            : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800',
+                            ? 'bg-stone-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-semibold'
+                            : 'text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800',
                         )}
                       >
                         {h}
@@ -971,8 +1015,8 @@ export function TimePicker({
                   })}
                 </div>
               </div>
-              <div className="space-y-1 border-l border-slate-100 dark:border-zinc-800 pl-1.5">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-zinc-500 text-center py-0.5">
+              <div className="space-y-1 border-l border-stone-100 dark:border-zinc-800 pl-1.5">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-stone-400 dark:text-zinc-500 text-center py-0.5">
                   MM
                 </div>
                 <div className="max-h-48 overflow-y-auto space-y-0.5 pr-0.5">
@@ -989,8 +1033,8 @@ export function TimePicker({
                         className={cn(
                           'w-full h-7 rounded-md text-xs font-mono tabular-nums transition-colors cursor-pointer',
                           selected
-                            ? 'bg-blue-600 text-white font-semibold'
-                            : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800',
+                            ? 'bg-stone-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-semibold'
+                            : 'text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-800',
                         )}
                       >
                         {m}
@@ -1012,6 +1056,7 @@ export function TimePicker({
    ========================================================================== */
 
 export interface SwitchProps {
+  id?: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
   label?: ReactNode;
@@ -1023,6 +1068,7 @@ export interface SwitchProps {
 }
 
 export function Switch({
+  id,
   checked,
   onChange,
   label,
@@ -1033,34 +1079,44 @@ export function Switch({
   className,
 }: SwitchProps) {
   const trackSize = size === 'md' ? 'h-6 w-11' : 'h-5 w-9';
-  const thumbSize = size === 'md' ? 'size-4' : 'size-3.5';
+  const thumbSize = size === 'md' ? 'size-4.5' : 'size-3.5';
+  const dotSize = size === 'md' ? 'size-1.5' : 'size-1';
   const thumbTranslate =
     size === 'md'
       ? checked
-        ? 'translate-x-[24px]'
-        : 'translate-x-[4px]'
+        ? 'translate-x-[22px]'
+        : 'translate-x-[2px]'
       : checked
         ? 'translate-x-[18px]'
-        : 'translate-x-[3px]';
+        : 'translate-x-[2px]';
 
   const track = (
     <span
       aria-hidden="true"
       className={cn(
-        'relative inline-flex shrink-0 items-center rounded-full',
+        'relative inline-flex shrink-0 items-center rounded-full border transition-colors duration-150',
         trackSize,
         checked
-          ? 'bg-blue-600 dark:bg-blue-500 group-hover:bg-blue-700 dark:group-hover:bg-blue-400'
-          : 'bg-slate-300 dark:bg-zinc-700 group-hover:bg-slate-400 dark:group-hover:bg-zinc-600',
+          ? 'bg-stone-900 border-stone-900 dark:bg-zinc-100 dark:border-zinc-100 group-hover:bg-stone-800 dark:group-hover:bg-white'
+          : 'bg-stone-200/90 border-stone-300/80 dark:bg-zinc-800 dark:border-zinc-700 group-hover:bg-stone-300/80 dark:group-hover:bg-zinc-700',
       )}
     >
       <span
         className={cn(
-          'inline-block rounded-full bg-white shadow-xs transition-transform duration-180 ease-out',
+          'pointer-events-none relative flex items-center justify-center rounded-full shadow-xs transition-transform duration-150 ease-out',
+          checked ? 'bg-white dark:bg-zinc-900' : 'bg-white dark:bg-zinc-300',
           thumbSize,
           thumbTranslate,
         )}
-      />
+      >
+        <span
+          className={cn(
+            'rounded-full transition-colors',
+            dotSize,
+            checked ? 'bg-[#d85a2b]' : 'bg-stone-300 dark:bg-zinc-500',
+          )}
+        />
+      </span>
     </span>
   );
 
@@ -1070,8 +1126,8 @@ export function Switch({
         className={cn(
           'text-xs font-medium whitespace-nowrap select-none',
           checked
-            ? 'text-slate-900 dark:text-zinc-100'
-            : 'text-slate-500 dark:text-zinc-400',
+            ? 'text-stone-900 dark:text-zinc-100'
+            : 'text-stone-500 dark:text-zinc-400',
         )}
       >
         {label}
@@ -1080,6 +1136,7 @@ export function Switch({
 
   return (
     <button
+      id={id}
       type="button"
       role="switch"
       aria-checked={checked}
@@ -1088,7 +1145,7 @@ export function Switch({
       onClick={() => onChange(!checked)}
       className={cn(
         'group inline-flex items-center gap-2 rounded-full cursor-pointer shrink-0',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-zinc-900',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d85a2b]/30 dark:focus-visible:ring-[#e26d3f]/35 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-zinc-900',
         'disabled:opacity-50 disabled:cursor-not-allowed',
         className,
       )}
@@ -1107,11 +1164,11 @@ export function Switch({
 export type SemanticTone = 'success' | 'warning' | 'error' | 'info' | 'neutral';
 
 const DOT_TONE_CLASSES: Record<SemanticTone, string> = {
-  success: 'bg-emerald-500',
+  success: 'bg-emerald-600 dark:bg-emerald-400',
   warning: 'bg-amber-500',
   error: 'bg-rose-500',
-  info: 'bg-blue-500',
-  neutral: 'bg-slate-400 dark:bg-zinc-500',
+  info: 'bg-stone-700 dark:bg-zinc-300',
+  neutral: 'bg-stone-400 dark:bg-zinc-500',
 };
 
 export interface StatusDotProps {
@@ -1130,7 +1187,7 @@ export function StatusDot({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-zinc-300 whitespace-nowrap',
+        'inline-flex items-center gap-1.5 text-xs text-stone-700 dark:text-zinc-300 whitespace-nowrap',
         className,
       )}
     >
@@ -1148,11 +1205,11 @@ export function StatusDot({
 }
 
 const PILL_TONE_CLASSES: Record<SemanticTone, string> = {
-  neutral: 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300',
-  success: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400',
-  warning: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-400',
-  error: 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400',
-  info: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
+  neutral: 'bg-stone-100 text-stone-600 dark:bg-zinc-800 dark:text-zinc-300',
+  success: 'bg-emerald-50/80 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300',
+  warning: 'bg-amber-50/85 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300',
+  error: 'bg-rose-50/80 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300',
+  info: 'bg-stone-100/95 text-stone-700 border border-stone-200/75 dark:bg-zinc-800/90 dark:text-zinc-200 dark:border-zinc-700/70',
 };
 
 export interface PillProps {
@@ -1199,7 +1256,7 @@ export function SegmentedControl<T extends string>({
     <div
       role="tablist"
       className={cn(
-        'inline-flex items-center gap-0.5 h-8 p-0.5 rounded-full bg-slate-200/70 dark:bg-zinc-800',
+        'inline-flex items-center gap-0.5 h-8 p-0.5 rounded-full bg-stone-100/90 dark:bg-zinc-800/90 border border-stone-200/70 dark:border-zinc-700/60',
         className,
       )}
     >
@@ -1213,10 +1270,10 @@ export function SegmentedControl<T extends string>({
             aria-selected={active}
             onClick={() => onChange(opt.value)}
             className={cn(
-              'inline-flex items-center justify-center h-7 px-2.5 text-xs font-medium leading-none rounded-full whitespace-nowrap transition-transform duration-100 active:scale-[0.98]',
+              'inline-flex items-center justify-center h-7 px-2.5 text-xs font-medium leading-none rounded-full whitespace-nowrap transition-colors active:scale-[0.98]',
               active
-                ? 'bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 shadow-xs'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100',
+                ? 'bg-white dark:bg-zinc-900 text-stone-900 dark:text-zinc-100 shadow-2xs ring-1 ring-stone-200/80 dark:ring-zinc-700'
+                : 'text-stone-500 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-100',
             )}
           >
             {opt.label}
@@ -1249,24 +1306,24 @@ const ALERT_STYLES: Record<
   { wrap: string; icon: string; divider: string }
 > = {
   info: {
-    wrap: 'bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/60',
-    icon: 'text-blue-600 dark:text-blue-400',
-    divider: 'border-t border-blue-200/70 dark:border-blue-900/50',
+    wrap: 'bg-stone-50/90 dark:bg-zinc-900/90 border border-stone-200/90 dark:border-zinc-800',
+    icon: 'text-stone-600 dark:text-zinc-400',
+    divider: 'border-t border-stone-200/75 dark:border-zinc-800',
   },
   success: {
-    wrap: 'bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60',
-    icon: 'text-emerald-600 dark:text-emerald-400',
-    divider: 'border-t border-emerald-200/70 dark:border-emerald-900/50',
+    wrap: 'bg-emerald-50/55 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-900/50',
+    icon: 'text-emerald-700 dark:text-emerald-400',
+    divider: 'border-t border-emerald-200/60 dark:border-emerald-900/40',
   },
   warning: {
-    wrap: 'bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/60',
-    icon: 'text-amber-600 dark:text-amber-400',
-    divider: 'border-t border-amber-200/70 dark:border-amber-900/50',
+    wrap: 'bg-amber-50/60 dark:bg-amber-950/25 border border-amber-200/75 dark:border-amber-900/50',
+    icon: 'text-amber-700 dark:text-amber-400',
+    divider: 'border-t border-amber-200/65 dark:border-amber-900/40',
   },
   error: {
-    wrap: 'bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/60',
+    wrap: 'bg-rose-50/55 dark:bg-rose-950/25 border border-rose-200/75 dark:border-rose-900/50',
     icon: 'text-rose-600 dark:text-rose-400',
-    divider: 'border-t border-rose-200/70 dark:border-rose-900/50',
+    divider: 'border-t border-rose-200/65 dark:border-rose-900/40',
   },
 };
 
@@ -1293,19 +1350,19 @@ export function AlertBanner({
   return (
     <div
       role={tone === 'error' || tone === 'warning' ? 'alert' : 'status'}
-      className={cn(styles.wrap, 'rounded-xl overflow-hidden', className)}
+      className={cn(styles.wrap, 'rounded-2xl overflow-hidden', className)}
     >
       <div className="px-4 py-3.5 sm:px-5 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <span className={cn('hidden sm:inline-flex shrink-0', styles.icon)} aria-hidden="true">
-            {icon ?? <DefaultIcon className="size-5" />}
+            {icon ?? <DefaultIcon className="size-4" />}
           </span>
           <div className="min-w-0 space-y-0.5">
             {title && (
-              <div className="text-sm font-medium text-slate-900 dark:text-zinc-100">{title}</div>
+              <div className="text-[13.5px] font-medium text-stone-900 dark:text-zinc-100">{title}</div>
             )}
             {description && (
-              <div className="text-xs leading-relaxed text-slate-600 dark:text-zinc-400 max-w-2xl">
+              <div className="text-xs leading-relaxed text-stone-600 dark:text-zinc-400 max-w-2xl">
                 {description}
               </div>
             )}
@@ -1315,7 +1372,7 @@ export function AlertBanner({
         {action && <div className="shrink-0">{action}</div>}
       </div>
       {footer && (
-        <div className={cn(styles.divider, 'px-4 py-2.5 sm:px-5 text-xs text-slate-600 dark:text-zinc-400')}>
+        <div className={cn(styles.divider, 'px-4 py-2.5 sm:px-5 text-xs text-stone-600 dark:text-zinc-400')}>
           {footer}
         </div>
       )}
@@ -1349,7 +1406,7 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl shadow-xs text-center flex flex-col items-center gap-3',
+        'bg-white dark:bg-zinc-900/95 border border-stone-200/85 dark:border-zinc-800 rounded-2xl shadow-2xs text-center flex flex-col items-center gap-3',
         compact ? 'px-5 py-8' : 'px-6 py-12',
         className,
       )}
@@ -1357,14 +1414,14 @@ export function EmptyState({
       {illustration ? (
         <div className="shrink-0 mb-0.5">{illustration}</div>
       ) : icon ? (
-        <div className="size-12 rounded-2xl bg-gradient-to-b from-white to-slate-50/90 dark:from-zinc-800/90 dark:to-zinc-900 border border-slate-200/90 dark:border-zinc-700/80 shadow-[0_1px_2px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.35)] text-slate-600 dark:text-zinc-300 grid place-items-center shrink-0">
+        <div className="size-12 rounded-2xl bg-stone-50 dark:bg-zinc-800/90 border border-stone-200/90 dark:border-zinc-700/80 text-stone-600 dark:text-zinc-300 grid place-items-center shrink-0">
           {icon}
         </div>
       ) : null}
       <div className="space-y-1 max-w-sm">
-        <p className="text-sm font-medium text-slate-900 dark:text-zinc-100">{title}</p>
+        <p className="text-sm font-medium text-stone-900 dark:text-zinc-100">{title}</p>
         {description && (
-          <p className="text-xs leading-relaxed text-slate-500 dark:text-zinc-400">{description}</p>
+          <p className="text-xs leading-relaxed text-stone-500 dark:text-zinc-400">{description}</p>
         )}
       </div>
       {action && (
@@ -1429,7 +1486,7 @@ export function Modal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px] animate-ts-backdrop"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/45 backdrop-blur-[2px] animate-ts-backdrop"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -1440,16 +1497,16 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         className={cn(
-          'w-full max-h-[85vh] bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl rounded-2xl flex flex-col overflow-hidden animate-ts-modal',
+          'w-full max-h-[85vh] bg-white dark:bg-zinc-900 border border-stone-200/90 dark:border-zinc-800 shadow-2xl rounded-2xl flex flex-col overflow-hidden animate-ts-modal',
           MODAL_SIZE_CLASSES[size],
           className,
         )}
       >
-        <div className="px-5 pt-5 pb-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-start justify-between gap-4 shrink-0">
+        <div className="px-5 pt-5 pb-3.5 border-b border-stone-200/75 dark:border-zinc-800 flex items-start justify-between gap-4 shrink-0">
           <div className="min-w-0">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">{title}</h3>
+            <h3 className="text-base font-semibold text-stone-900 dark:text-zinc-100">{title}</h3>
             {description && (
-              <p className="mt-1 text-[13px] text-slate-500 dark:text-zinc-400 leading-relaxed">
+              <p className="mt-1 text-[13px] text-stone-500 dark:text-zinc-400 leading-relaxed">
                 {description}
               </p>
             )}
@@ -1469,7 +1526,7 @@ export function Modal({
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">{children}</div>
 
         {footer && (
-          <div className="px-5 py-3.5 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-end gap-2 shrink-0">
+          <div className="px-5 py-3.5 border-t border-stone-200/75 dark:border-zinc-800 flex items-center justify-end gap-2 shrink-0">
             {footer}
           </div>
         )}
@@ -1514,5 +1571,20 @@ export function AudioEqualizer({
         )}
       />
     </span>
+  );
+}
+
+export function PageSuspenseFallback({ compact = false }: { compact?: boolean }) {
+  return (
+    <div
+      className={cn(
+        'w-full flex items-center justify-center',
+        compact ? 'py-14' : 'py-24',
+      )}
+    >
+      <div className="inline-flex items-center gap-2 text-xs text-stone-400 dark:text-zinc-500">
+        <span className="size-4 rounded-full border-2 border-stone-200 dark:border-zinc-700 border-t-stone-500 dark:border-t-zinc-300 animate-spin" />
+      </div>
+    </div>
   );
 }

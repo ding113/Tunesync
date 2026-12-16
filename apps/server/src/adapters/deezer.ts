@@ -2,6 +2,7 @@ import type { CanonicalTrack, PlaylistSummary } from '@tunesync/shared';
 import {
   chunkArray,
   computeTrackListFingerprint,
+  drainResponse,
   fetchWithRetry,
   MinIntervalLimiter,
   RateLimitError,
@@ -11,6 +12,7 @@ import {
   type MusicPlatformAdapter,
   type SearchQuery,
 } from './base.js';
+import { BoundedMap } from '../core/bounded-map.js';
 import { syncEventBus } from '../core/events.js';
 
 const DEFAULT_DEEZER_API_BASE = 'https://api.deezer.com';
@@ -362,7 +364,7 @@ function hasGwError(errorField: unknown): boolean {
 export class DeezerAdapter implements MusicPlatformAdapter<DeezerCredentials> {
   readonly platform = 'deezer' as const;
   private readonly limiter = new MinIntervalLimiter(240, 80);
-  private readonly gwSessionCache = new Map<string, DeezerGwSession>();
+  private readonly gwSessionCache = new BoundedMap<string, DeezerGwSession>(64);
   private cooldownUntil = 0;
 
   private async throttle(): Promise<void> {
@@ -438,6 +440,7 @@ export class DeezerAdapter implements MusicPlatformAdapter<DeezerCredentials> {
 
     if (res.status === 429) {
       const retryHeader = Number(res.headers.get('retry-after') ?? '');
+      await drainResponse(res);
       const sec =
         Number.isFinite(retryHeader) && retryHeader > 0
           ? retryHeader
@@ -540,6 +543,7 @@ export class DeezerAdapter implements MusicPlatformAdapter<DeezerCredentials> {
 
     if (res.status === 429) {
       const retryHeader = Number(res.headers.get('retry-after') ?? '');
+      await drainResponse(res);
       const sec =
         Number.isFinite(retryHeader) && retryHeader > 0
           ? retryHeader
@@ -599,6 +603,7 @@ export class DeezerAdapter implements MusicPlatformAdapter<DeezerCredentials> {
 
     if (res.status === 429) {
       const retryAfter = Number(res.headers.get('retry-after') ?? '');
+      await drainResponse(res);
       const sec =
         Number.isFinite(retryAfter) && retryAfter > 0
           ? retryAfter
@@ -617,6 +622,7 @@ export class DeezerAdapter implements MusicPlatformAdapter<DeezerCredentials> {
     }
 
     if (res.status === 401 || res.status === 403) {
+      await drainResponse(res);
       throw new DeezerApiError(`Deezer 访问凭证无效 (HTTP ${res.status})`, 300, 'OAuthException');
     }
 

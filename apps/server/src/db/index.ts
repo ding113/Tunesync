@@ -14,7 +14,12 @@ export interface DbContext {
 
 const INIT_SQL = `
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA temp_store = MEMORY;
+PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
+PRAGMA cache_size = -64000;
+PRAGMA mmap_size = 268435456;
 
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
@@ -23,6 +28,7 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT NOT NULL DEFAULT 'member',
   password_hash TEXT NOT NULL,
   disabled INTEGER NOT NULL DEFAULT 0,
+  token_version INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -308,6 +314,7 @@ CREATE TABLE IF NOT EXISTS daily_discovery_runs (
   explore_artist_count INTEGER NOT NULL DEFAULT 0,
   ai_used INTEGER NOT NULL DEFAULT 0,
   theme_label TEXT,
+  vinyl_title TEXT,
   pushed_targets_json TEXT NOT NULL DEFAULT '[]',
   summary TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
@@ -586,11 +593,20 @@ export function createDb(dataDir: string, dbFileName = 'tunesync.db'): DbContext
       );
     }
   }
+  const userCols = sqlite
+    .prepare('PRAGMA table_info(users)')
+    .all() as Array<{ name: string }>;
+  if (userCols.length > 0 && !userCols.some((c) => c.name === 'token_version')) {
+    sqlite.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1');
+  }
   const ddRunCols = sqlite
     .prepare('PRAGMA table_info(daily_discovery_runs)')
     .all() as Array<{ name: string }>;
   if (ddRunCols.length > 0 && !ddRunCols.some((c) => c.name === 'theme_label')) {
     sqlite.exec('ALTER TABLE daily_discovery_runs ADD COLUMN theme_label TEXT');
+  }
+  if (ddRunCols.length > 0 && !ddRunCols.some((c) => c.name === 'vinyl_title')) {
+    sqlite.exec('ALTER TABLE daily_discovery_runs ADD COLUMN vinyl_title TEXT');
   }
   const ruleColNames = new Set(ruleColumns.map((c) => c.name));
   if (!ruleColNames.has('notes')) {
@@ -678,13 +694,43 @@ export function createDb(dataDir: string, dbFileName = 'tunesync.db'): DbContext
     'daily_mix_sources',
     'daily_liner_notes',
   ];
+  const tablesWithCompositeUserIdx = new Set([
+    'inbox_items',
+    'inbox_tracks',
+    'daily_mix_sources',
+    'daily_liner_notes',
+    'playlist_upgrade_runs',
+  ]);
   for (const table of userScopedTables) {
     const cols = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (cols.length > 0 && !cols.some((c) => c.name === 'user_id')) {
       sqlite.exec(`ALTER TABLE ${table} ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'`);
     }
-    sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_user_id ON ${table}(user_id)`);
+    if (tablesWithCompositeUserIdx.has(table)) {
+      sqlite.exec(`DROP INDEX IF EXISTS idx_${table}_user_id`);
+    } else {
+      sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_user_id ON ${table}(user_id)`);
+    }
   }
+
+  // Hot-path query indexes (avoid full-table scans & disk temp B-tree sorts)
+  sqlite.exec(`
+    CREATE INDEX IF NOT EXISTS idx_sync_runs_rule_started ON sync_runs(rule_id, started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sync_runs_status ON sync_runs(status);
+    CREATE INDEX IF NOT EXISTS idx_review_queue_mapping ON review_queue(mapping_id);
+    CREATE INDEX IF NOT EXISTS idx_review_queue_resolved_created ON review_queue(resolved, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sync_mappings_target_key ON sync_track_mappings(target_track_key);
+    CREATE INDEX IF NOT EXISTS idx_sync_mappings_source_key ON sync_track_mappings(source_track_key);
+    CREATE INDEX IF NOT EXISTS idx_sync_mappings_rule_status ON sync_track_mappings(rule_id, status);
+    CREATE INDEX IF NOT EXISTS idx_sync_mappings_rule_status_synced ON sync_track_mappings(rule_id, status, last_synced_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_dead_tracks_status_account ON dead_track_findings(status, account_id);
+    CREATE INDEX IF NOT EXISTS idx_dead_tracks_account_status_detected ON dead_track_findings(account_id, status, last_detected_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_track_catalog_platform_isrc ON track_catalog_cache(platform, isrc);
+    CREATE INDEX IF NOT EXISTS idx_release_radar_user_scanned ON release_radar_runs(user_id, scanned_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_daily_discovery_user_date ON daily_discovery_runs(user_id, run_date DESC, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_curated_user_created ON ai_curated_playlists(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_artist_discovery_fetched ON artist_discovery_cache(fetched_at);
+  `);
 
   const radarCols = sqlite
     .prepare('PRAGMA table_info(release_radar_runs)')
@@ -808,15 +854,12 @@ export function pruneOrphanedTrackCatalogCache(ctx: DbContext): number {
   const result = ctx.sqlite
     .prepare(
       `DELETE FROM track_catalog_cache
-       WHERE NOT EXISTS (
-         SELECT 1 FROM sync_track_mappings m
-         WHERE m.source_track_key = track_catalog_cache.cache_key
-            OR m.target_track_key = track_catalog_cache.cache_key
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM dead_track_findings d
-         WHERE d.status = 'OPEN'
-           AND (d.platform || ':' || d.track_id) = track_catalog_cache.cache_key
+       WHERE cache_key NOT IN (
+         SELECT source_track_key FROM sync_track_mappings
+         UNION
+         SELECT target_track_key FROM sync_track_mappings WHERE target_track_key IS NOT NULL
+         UNION
+         SELECT platform || ':' || track_id FROM dead_track_findings WHERE status = 'OPEN'
        )`,
     )
     .run();

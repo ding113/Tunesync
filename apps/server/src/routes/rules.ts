@@ -285,36 +285,62 @@ export function registerRuleRoutes(
       .all();
     const accMap = new Map(accounts.map((a) => [a.id, a]));
     const ruleIds = rules.map((r) => r.id);
-    const runs =
-      ruleIds.length > 0
-        ? ctx.db
-            .select()
-            .from(syncRuns)
-            .where(inArray(syncRuns.ruleId, ruleIds))
-            .orderBy(desc(syncRuns.startedAt))
-            .all()
-        : [];
-    const snapshots =
-      ruleIds.length > 0
-        ? ctx.db
-            .select()
-            .from(playlistSnapshots)
-            .where(inArray(playlistSnapshots.ruleId, ruleIds))
-            .all()
-        : [];
-    const mappings =
-      ruleIds.length > 0
-        ? ctx.db
-            .select()
-            .from(syncTrackMappings)
-            .where(inArray(syncTrackMappings.ruleId, ruleIds))
-            .all()
-        : [];
+    const lastRunByRule = new Map<string, { startedAt: number; status: string }>();
+    const snapRows: Array<{
+      ruleId: string;
+      side: string;
+      capturedAt: number;
+      trackCount: number;
+    }> = [];
+    const syncedCountByRule = new Map<string, number>();
 
-    const lastRunByRule = new Map<string, typeof syncRuns.$inferSelect>();
-    for (const run of runs) {
-      if (!lastRunByRule.has(run.ruleId)) {
-        lastRunByRule.set(run.ruleId, run);
+    if (ruleIds.length > 0) {
+      const placeholders = ruleIds.map(() => '?').join(',');
+      const latestRuns = ctx.sqlite
+        .prepare(
+          `SELECT rule_id AS ruleId, started_at AS startedAt, status
+           FROM (
+             SELECT rule_id, started_at, status,
+                    ROW_NUMBER() OVER (PARTITION BY rule_id ORDER BY started_at DESC) AS rn
+             FROM sync_runs
+             WHERE rule_id IN (${placeholders})
+           )
+           WHERE rn = 1`,
+        )
+        .all(...ruleIds) as Array<{ ruleId: string; startedAt: number; status: string }>;
+      for (const run of latestRuns) {
+        lastRunByRule.set(run.ruleId, { startedAt: run.startedAt, status: run.status });
+      }
+
+      const rawSnaps = ctx.sqlite
+        .prepare(
+          `SELECT rule_id AS ruleId, side, captured_at AS capturedAt,
+                  CASE
+                    WHEN json_valid(track_ids_json) AND json_type(track_ids_json) = 'array'
+                    THEN json_array_length(track_ids_json)
+                    ELSE 0
+                  END AS trackCount
+           FROM playlist_snapshots
+           WHERE rule_id IN (${placeholders})`,
+        )
+        .all(...ruleIds) as Array<{
+        ruleId: string;
+        side: string;
+        capturedAt: number;
+        trackCount: number;
+      }>;
+      snapRows.push(...rawSnaps);
+
+      const mappingCounts = ctx.sqlite
+        .prepare(
+          `SELECT rule_id AS ruleId, COUNT(*) AS cnt
+           FROM sync_track_mappings
+           WHERE rule_id IN (${placeholders}) AND status IN ('SYNCED', 'DEGRADED')
+           GROUP BY rule_id`,
+        )
+        .all(...ruleIds) as Array<{ ruleId: string; cnt: number }>;
+      for (const row of mappingCounts) {
+        syncedCountByRule.set(row.ruleId, row.cnt);
       }
     }
 
@@ -339,14 +365,8 @@ export function registerRuleRoutes(
       string,
       { source?: number; target?: number; updatedAt?: number }
     >();
-    for (const snap of snapshots) {
-      let count = 0;
-      try {
-        const arr = JSON.parse(snap.trackIdsJson) as unknown[];
-        count = Array.isArray(arr) ? arr.length : 0;
-      } catch {
-        count = 0;
-      }
+    for (const snap of snapRows) {
+      const count = Number(snap.trackCount) || 0;
       const entry = snapCountByRule.get(snap.ruleId) ?? {};
       if (snap.side === 'SOURCE') entry.source = count;
       else if (snap.side === 'TARGET') entry.target = count;
@@ -371,13 +391,6 @@ export function registerRuleRoutes(
           recordPlaylistCount(r.sourceAccountId, r.sourcePlaylistId, live.sourceCount, live.updatedAt);
         }
         recordPlaylistCount(r.targetAccountId, r.targetPlaylistId, live.targetCount, live.updatedAt);
-      }
-    }
-
-    const syncedCountByRule = new Map<string, number>();
-    for (const m of mappings) {
-      if (m.status === 'SYNCED' || m.status === 'DEGRADED') {
-        syncedCountByRule.set(m.ruleId, (syncedCountByRule.get(m.ruleId) ?? 0) + 1);
       }
     }
 
@@ -947,23 +960,49 @@ export function registerRuleRoutes(
     const search = q?.trim().toLowerCase() ?? '';
 
     const rules = ctx.db
-      .select()
+      .select({ id: syncRules.id, name: syncRules.name })
       .from(syncRules)
       .where(eq(syncRules.userId, getCurrentUserId()))
       .all();
-    const ownedRuleIds = rules.map((r) => r.id);
-    const rows =
-      ownedRuleIds.length > 0
-        ? ctx.db
-            .select()
-            .from(syncTrackMappings)
-            .where(inArray(syncTrackMappings.ruleId, ownedRuleIds))
-            .orderBy(desc(syncTrackMappings.lastSyncedAt))
-            .all()
-        : [];
     const ruleMap = new Map(rules.map((r) => [r.id, r.name]));
-    const cacheRows = ctx.db.select().from(trackCatalogCache).all();
-    const cacheMap = new Map(cacheRows.map((c) => [c.cacheKey, c]));
+    const ownedRuleIds = rules.map((r) => r.id);
+
+    const emptyResult = () =>
+      isPaginated
+        ? {
+            items: [] as TrackMappingDto[],
+            total: 0,
+            page: 1,
+            pageSize: parsedPageSize,
+            totalPages: 1,
+          }
+        : ([] as TrackMappingDto[]);
+
+    if (ownedRuleIds.length === 0) {
+      return emptyResult();
+    }
+    if (ruleId && !ruleMap.has(ruleId)) {
+      return emptyResult();
+    }
+
+    const targetRuleIds = ruleId ? [ruleId] : ownedRuleIds;
+
+    const hydrateCatalogKeys = (keys: Set<string>) => {
+      const cacheMap = new Map<string, typeof trackCatalogCache.$inferSelect>();
+      const keyList = Array.from(keys);
+      for (let i = 0; i < keyList.length; i += 400) {
+        const chunk = keyList.slice(i, i + 400);
+        const rows = ctx.db
+          .select()
+          .from(trackCatalogCache)
+          .where(inArray(trackCatalogCache.cacheKey, chunk))
+          .all();
+        for (const c of rows) {
+          cacheMap.set(c.cacheKey, c);
+        }
+      }
+      return cacheMap;
+    };
 
     const toTrack = (row: typeof trackCatalogCache.$inferSelect | undefined): CanonicalTrack | null => {
       if (!row) return null;
@@ -986,27 +1025,129 @@ export function registerRuleRoutes(
       };
     };
 
+    if (!search) {
+      const rulePlaceholders = targetRuleIds.map(() => '?').join(',');
+      const whereParts = [
+        `m.rule_id IN (${rulePlaceholders})`,
+        `EXISTS (SELECT 1 FROM track_catalog_cache c WHERE c.cache_key = m.source_track_key)`,
+      ];
+      const baseParams: unknown[] = [...targetRuleIds];
+      if (status) {
+        whereParts.push('m.status = ?');
+        baseParams.push(status);
+      }
+      const whereSql = whereParts.join(' AND ');
+
+      interface MappingRawRow {
+        id: string;
+        rule_id: string;
+        source_track_key: string;
+        target_track_key: string | null;
+        status: string;
+        match_score: number;
+        match_reason: string | null;
+        last_synced_at: number;
+      }
+
+      let total = 0;
+      let safePage = requestedPage;
+      let totalPages = 1;
+      let sqlLimit = maxItems;
+      let sqlOffset = 0;
+
+      if (isPaginated) {
+        const countRow = ctx.sqlite
+          .prepare(`SELECT COUNT(*) AS total FROM sync_track_mappings m WHERE ${whereSql}`)
+          .get(...baseParams) as { total: number } | undefined;
+        total = countRow?.total ?? 0;
+        totalPages = Math.max(1, Math.ceil(total / parsedPageSize));
+        safePage = Math.min(requestedPage, totalPages);
+        sqlLimit = parsedPageSize;
+        sqlOffset = (safePage - 1) * parsedPageSize;
+      }
+
+      const pageRows = ctx.sqlite
+        .prepare(
+          `SELECT m.id, m.rule_id, m.source_track_key, m.target_track_key, m.status, m.match_score, m.match_reason, m.last_synced_at
+           FROM sync_track_mappings m
+           WHERE ${whereSql}
+           ORDER BY m.last_synced_at DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(...baseParams, sqlLimit, sqlOffset) as MappingRawRow[];
+
+      const neededKeys = new Set<string>();
+      for (const m of pageRows) {
+        neededKeys.add(m.source_track_key);
+        if (m.target_track_key) neededKeys.add(m.target_track_key);
+      }
+      const cacheMap = hydrateCatalogKeys(neededKeys);
+
+      const items: TrackMappingDto[] = [];
+      for (const m of pageRows) {
+        const sourceTrack = toTrack(cacheMap.get(m.source_track_key));
+        if (!sourceTrack) continue;
+        const targetTrack = m.target_track_key ? toTrack(cacheMap.get(m.target_track_key)) : null;
+        items.push({
+          id: m.id,
+          ruleId: m.rule_id,
+          ruleName: ruleMap.get(m.rule_id) ?? m.rule_id,
+          sourceTrack,
+          targetTrack,
+          status: m.status as MappingStatus,
+          matchScore: m.match_score,
+          matchReason: m.match_reason,
+          lastSyncedAt: m.last_synced_at,
+        });
+      }
+
+      if (!isPaginated) {
+        return items;
+      }
+      return {
+        items,
+        total,
+        page: safePage,
+        pageSize: parsedPageSize,
+        totalPages,
+      };
+    }
+
+    // Search path: still push ruleId & status into SQL, and hydrate ONLY referenced catalog keys
+    const conditions = [inArray(syncTrackMappings.ruleId, targetRuleIds)];
+    if (status) {
+      conditions.push(eq(syncTrackMappings.status, status));
+    }
+    const rows = ctx.db
+      .select()
+      .from(syncTrackMappings)
+      .where(and(...conditions))
+      .orderBy(desc(syncTrackMappings.lastSyncedAt))
+      .all();
+
+    const neededKeys = new Set<string>();
+    for (const m of rows) {
+      neededKeys.add(m.sourceTrackKey);
+      if (m.targetTrackKey) neededKeys.add(m.targetTrackKey);
+    }
+    const cacheMap = hydrateCatalogKeys(neededKeys);
+
     const filtered: TrackMappingDto[] = [];
     for (const m of rows) {
-      if (ruleId && m.ruleId !== ruleId) continue;
-      if (status && m.status !== status) continue;
-
       const sourceTrack = toTrack(cacheMap.get(m.sourceTrackKey));
       if (!sourceTrack) continue;
       const targetTrack = m.targetTrackKey ? toTrack(cacheMap.get(m.targetTrackKey)) : null;
 
-      if (search) {
-        const hay = [
-          sourceTrack.title,
-          ...sourceTrack.artists,
-          targetTrack?.title ?? '',
-          ...(targetTrack?.artists ?? []),
-          m.matchReason ?? '',
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(search)) continue;
-      }
+      const hay = [
+        sourceTrack.title,
+        ...sourceTrack.artists,
+        targetTrack?.title ?? '',
+        ...(targetTrack?.artists ?? []),
+        m.matchReason ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(search)) continue;
 
       filtered.push({
         id: m.id,

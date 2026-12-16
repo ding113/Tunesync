@@ -12,7 +12,11 @@ import {
 import { appSettings, decryptJson, encryptJson, type DbContext } from '../db/index.js';
 import type { SyncService } from './sync-engine.js';
 import { exportBackupData } from './backup.js';
-import { encryptBackupPayload } from './backup-crypto.js';
+import {
+  encryptBackupPayload,
+  encryptBackupPayloadAsync,
+} from './backup-crypto.js';
+import { sameUrlOrigin } from './ssrf-guard.js';
 import { dispatchNotification } from './notifier.js';
 import {
   BACKUP_FILENAME_REGEX,
@@ -169,11 +173,15 @@ export class AutoBackupService {
     const url = (override?.webdavUrl ?? stored.webdavUrl ?? '').trim();
     const username = (override?.webdavUsername ?? stored.webdavUsername ?? '').trim();
     const remoteDir = (override?.webdavRemoteDir ?? stored.webdavRemoteDir ?? '').trim();
+    const allowStoredPassword =
+      !override?.webdavUrl || sameUrlOrigin(url, stored.webdavUrl);
     const password = override?.clearWebdavPassword
       ? ''
       : override?.webdavPassword && override.webdavPassword.length > 0
         ? override.webdavPassword
-        : stored.webdavPassword ?? '';
+        : allowStoredPassword
+          ? stored.webdavPassword ?? ''
+          : '';
 
     return { url, username, password, remoteDir };
   }
@@ -213,9 +221,172 @@ export class AutoBackupService {
   resolveLocalDir(settings?: Pick<AutoBackupSettings, 'localDir'>): string {
     const custom = (settings ?? this.getRawSettings()).localDir?.trim();
     if (custom && custom.length > 0) {
-      return path.resolve(custom);
+      const resolved = path.resolve(custom);
+      const lower = resolved.toLowerCase();
+      // Prevent writing backups into static web root or critical OS directories
+      if (
+        lower.endsWith(`${path.sep}web${path.sep}dist`) ||
+        lower.includes(`${path.sep}web${path.sep}dist${path.sep}`) ||
+        resolved === '/' ||
+        resolved === '/etc' ||
+        resolved.startsWith('/etc/') ||
+        resolved === '/usr' ||
+        resolved.startsWith('/usr/') ||
+        resolved === '/bin' ||
+        resolved.startsWith('/bin/') ||
+        resolved === '/sbin' ||
+        resolved.startsWith('/sbin/') ||
+        resolved === '/System' ||
+        resolved.startsWith('/System/')
+      ) {
+        throw new LocalBackupFileError('不允许将备份目录设置在 Web 静态目录或系统目录下', 400);
+      }
+      return resolved;
     }
     return path.join(this.ctx.dataDir, 'backups');
+  }
+
+  private async resolveSafeLocalFilePathAsync(fileName: string): Promise<string> {
+    if (
+      typeof fileName !== 'string' ||
+      fileName.length === 0 ||
+      fileName.includes('/') ||
+      fileName.includes('\\') ||
+      fileName.includes('..') ||
+      fileName.includes('\0') ||
+      path.basename(fileName) !== fileName ||
+      !fileName.startsWith('tunesync-backup-') ||
+      !SAFE_LOCAL_FILENAME_REGEX.test(fileName)
+    ) {
+      throw new LocalBackupFileError('非法的备份文件名', 400);
+    }
+
+    const dir = this.resolveLocalDir();
+    let resolvedDir: string;
+    try {
+      resolvedDir = await fs.promises.realpath(dir);
+    } catch {
+      resolvedDir = path.resolve(dir);
+    }
+    const fullPath = path.resolve(resolvedDir, fileName);
+    const dirPrefix = resolvedDir.endsWith(path.sep) ? resolvedDir : `${resolvedDir}${path.sep}`;
+    if (!fullPath.startsWith(dirPrefix)) {
+      throw new LocalBackupFileError('非法的备份文件路径', 400);
+    }
+
+    try {
+      const lstat = await fs.promises.lstat(fullPath);
+      if (lstat.isSymbolicLink() || !lstat.isFile()) {
+        throw new LocalBackupFileError('拒绝读取非常规备份文件或符号链接', 400);
+      }
+      const realFull = await fs.promises.realpath(fullPath);
+      if (!realFull.startsWith(dirPrefix)) {
+        throw new LocalBackupFileError('非法的备份文件路径', 400);
+      }
+      return realFull;
+    } catch (err) {
+      if (err instanceof LocalBackupFileError) throw err;
+      return fullPath;
+    }
+  }
+
+  async listLocalBackupsAsync(
+    settings?: Pick<AutoBackupSettings, 'localDir'>,
+  ): Promise<LocalBackupFileDto[]> {
+    const dir = this.resolveLocalDir(settings);
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    const candidates = entries.filter(
+      (entry) =>
+        entry.isFile() &&
+        entry.name.startsWith('tunesync-backup-') &&
+        SAFE_LOCAL_FILENAME_REGEX.test(entry.name),
+    );
+    const settled = await Promise.all(
+      candidates.map(async (entry): Promise<LocalBackupFileDto | null> => {
+        const name = entry.name;
+        try {
+          const stat = await fs.promises.stat(path.join(dir, name));
+          return {
+            fileName: name,
+            sizeBytes: stat.size,
+            modifiedAt: Math.round(stat.mtimeMs),
+            encrypted: name.endsWith('.enc.json'),
+            includeCredentials: name.startsWith('tunesync-backup-full-'),
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+
+    const files = settled.filter((item): item is LocalBackupFileDto => item !== null);
+    files.sort((a, b) => {
+      const tsA = extractTimestampKey(a.fileName);
+      const tsB = extractTimestampKey(b.fileName);
+      if (tsA !== tsB) {
+        return tsB.localeCompare(tsA);
+      }
+      if (b.modifiedAt !== a.modifiedAt) {
+        return b.modifiedAt - a.modifiedAt;
+      }
+      return b.fileName.localeCompare(a.fileName);
+    });
+
+    return files;
+  }
+
+  async readLocalBackupFileAsync(
+    fileName: string,
+  ): Promise<{ fileName: string; rawText: string; sizeBytes: number }> {
+    const fullPath = await this.resolveSafeLocalFilePathAsync(fileName);
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(fullPath);
+    } catch {
+      throw new LocalBackupFileError('本地备份文件不存在', 404);
+    }
+    const rawText = await fs.promises.readFile(fullPath, 'utf8');
+    return {
+      fileName,
+      rawText,
+      sizeBytes: stat.size,
+    };
+  }
+
+  async createLocalBackupReadStreamAsync(
+    fileName: string,
+  ): Promise<{ fileName: string; sizeBytes: number; stream: fs.ReadStream }> {
+    const fullPath = await this.resolveSafeLocalFilePathAsync(fileName);
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(fullPath);
+    } catch {
+      throw new LocalBackupFileError('本地备份文件不存在', 404);
+    }
+    return {
+      fileName,
+      sizeBytes: stat.size,
+      stream: fs.createReadStream(fullPath),
+    };
+  }
+
+  async deleteLocalBackupFileAsync(fileName: string): Promise<LocalBackupFileDto[]> {
+    const fullPath = await this.resolveSafeLocalFilePathAsync(fileName);
+    try {
+      await fs.promises.unlink(fullPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new LocalBackupFileError('本地备份文件不存在', 404);
+      }
+      throw err;
+    }
+    return this.listLocalBackupsAsync();
   }
 
   private resolveSafeLocalFilePath(fileName: string): string {
@@ -234,11 +405,23 @@ export class AutoBackupService {
     }
 
     const dir = this.resolveLocalDir();
-    const resolvedDir = path.resolve(dir);
+    const resolvedDir = fs.existsSync(dir) ? fs.realpathSync(dir) : path.resolve(dir);
     const fullPath = path.resolve(resolvedDir, fileName);
     const dirPrefix = resolvedDir.endsWith(path.sep) ? resolvedDir : `${resolvedDir}${path.sep}`;
     if (!fullPath.startsWith(dirPrefix)) {
       throw new LocalBackupFileError('非法的备份文件路径', 400);
+    }
+
+    if (fs.existsSync(fullPath)) {
+      const lstat = fs.lstatSync(fullPath);
+      if (lstat.isSymbolicLink() || !lstat.isFile()) {
+        throw new LocalBackupFileError('拒绝读取非常规备份文件或符号链接', 400);
+      }
+      const realFull = fs.realpathSync(fullPath);
+      if (!realFull.startsWith(dirPrefix)) {
+        throw new LocalBackupFileError('非法的备份文件路径', 400);
+      }
+      return realFull;
     }
 
     return fullPath;
@@ -333,20 +516,25 @@ export class AutoBackupService {
     };
   }
 
-  private generateUniqueBackupFileName(
+  private async generateUniqueBackupFileNameAsync(
     includeCredentials: boolean,
     encrypted: boolean,
     localDir: string | null,
-  ): string {
+  ): Promise<string> {
     const suffix = includeCredentials ? 'full' : 'safe';
     const encExt = encrypted ? '.enc' : '';
     let stampSec = Math.max(Math.floor(Date.now() / 1000), this.lastBackupSecond + 1);
 
     let fileName = `tunesync-backup-${suffix}-${formatBackupTimestamp(stampSec)}${encExt}.json`;
     if (localDir) {
-      while (fs.existsSync(path.join(localDir, fileName))) {
-        stampSec += 1;
-        fileName = `tunesync-backup-${suffix}-${formatBackupTimestamp(stampSec)}${encExt}.json`;
+      while (true) {
+        try {
+          await fs.promises.access(path.join(localDir, fileName));
+          stampSec += 1;
+          fileName = `tunesync-backup-${suffix}-${formatBackupTimestamp(stampSec)}${encExt}.json`;
+        } catch {
+          break;
+        }
       }
     }
 
@@ -431,13 +619,13 @@ export class AutoBackupService {
 
       const encrypted = Boolean(settings.encryptionEnabled);
       const outputData = encrypted
-        ? encryptBackupPayload(payload, settings.encryptionPassphrase!)
+        ? await encryptBackupPayloadAsync(payload, settings.encryptionPassphrase!)
         : payload;
       const serialized = JSON.stringify(outputData, null, 2);
       const sizeBytes = Buffer.byteLength(serialized, 'utf8');
 
       const resolvedLocalDir = settings.localEnabled ? this.resolveLocalDir(settings) : null;
-      const fileName = this.generateUniqueBackupFileName(
+      const fileName = await this.generateUniqueBackupFileNameAsync(
         settings.includeCredentials,
         encrypted,
         resolvedLocalDir,
@@ -455,18 +643,20 @@ export class AutoBackupService {
 
       if (settings.localEnabled && resolvedLocalDir) {
         try {
-          fs.mkdirSync(resolvedLocalDir, { recursive: true });
+          await fs.promises.mkdir(resolvedLocalDir, { recursive: true });
           const targetPath = path.join(resolvedLocalDir, fileName);
           const tmpPath = path.join(
             resolvedLocalDir,
             `.${fileName}.${crypto.randomBytes(4).toString('hex')}.tmp`,
           );
-          fs.writeFileSync(tmpPath, serialized, 'utf8');
-          fs.renameSync(tmpPath, targetPath);
+          const fileMode =
+            process.env.UMASK && process.env.UMASK.trim().length > 0 ? 0o640 : 0o600;
+          await fs.promises.writeFile(tmpPath, serialized, { encoding: 'utf8', mode: fileMode });
+          await fs.promises.rename(tmpPath, targetPath);
           localPath = targetPath;
           localSucceeded = true;
 
-          const allLocal = this.listLocalBackups(settings);
+          const allLocal = await this.listLocalBackupsAsync(settings);
           const keep = Math.max(1, settings.localRetentionCount);
           const toDelete = allLocal.slice(keep);
           const dirPrefix = resolvedLocalDir.endsWith(path.sep)
@@ -475,8 +665,8 @@ export class AutoBackupService {
           for (const oldFile of toDelete) {
             try {
               const oldPath = path.resolve(resolvedLocalDir, oldFile.fileName);
-              if (oldPath.startsWith(dirPrefix) && fs.existsSync(oldPath)) {
-                fs.unlinkSync(oldPath);
+              if (oldPath.startsWith(dirPrefix)) {
+                await fs.promises.unlink(oldPath);
                 localPrunedCount++;
               }
             } catch {

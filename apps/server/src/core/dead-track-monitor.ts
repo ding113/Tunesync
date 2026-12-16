@@ -16,6 +16,7 @@ import {
   type DeadTrackStatus,
   type MatchCandidate,
   type Platform,
+  type TrackVersionType,
 } from '@tunesync/shared';
 import {
   appSettings,
@@ -109,25 +110,54 @@ function hasArtistOverlap(a: string[], b: string[]): boolean {
   return false;
 }
 
+interface TargetTrackIndex {
+  platformTrackIds: Set<string>;
+  isrcs: Set<string>;
+  playable: Array<{ track: CanonicalTrack; versionType: TrackVersionType }>;
+}
+
+function buildTargetTrackIndex(targetTracks: CanonicalTrack[]): TargetTrackIndex {
+  const platformTrackIds = new Set<string>();
+  const isrcs = new Set<string>();
+  const playable: Array<{ track: CanonicalTrack; versionType: TrackVersionType }> = [];
+
+  for (const target of targetTracks) {
+    if (target.availability === 'UNAVAILABLE') continue;
+    if (target.trackId) {
+      platformTrackIds.add(`${target.platform}:${target.trackId}`);
+    }
+    const normIsrc = normalizeIsrc(target.isrc);
+    if (normIsrc) {
+      isrcs.add(normIsrc);
+    }
+    playable.push({
+      track: target,
+      versionType: classifyTrackByRules(target).versionType,
+    });
+  }
+
+  return { platformTrackIds, isrcs, playable };
+}
+
 function isTrackMatchingTargetList(
   track: CanonicalTrack,
   targetTracks: CanonicalTrack[],
   mode: 'alternatives' | 'replace',
+  precomputedIndex?: TargetTrackIndex,
 ): boolean {
-  const playableTargets = targetTracks.filter((t) => t.availability !== 'UNAVAILABLE');
+  const index = precomputedIndex ?? buildTargetTrackIndex(targetTracks);
+  if (track.trackId && index.platformTrackIds.has(`${track.platform}:${track.trackId}`)) {
+    return true;
+  }
   const normIsrc = normalizeIsrc(track.isrc);
+  if (normIsrc && index.isrcs.has(normIsrc)) {
+    return true;
+  }
+
   const trackVersion = classifyTrackByRules(track).versionType;
+  const minTitleThreshold = mode === 'replace' ? 0.9 : 0.85;
 
-  for (const target of playableTargets) {
-    if (track.trackId && target.trackId === track.trackId && track.platform === target.platform) {
-      return true;
-    }
-    const targetIsrc = normalizeIsrc(target.isrc);
-    if (normIsrc && targetIsrc && normIsrc === targetIsrc) {
-      return true;
-    }
-
-    const targetVersion = classifyTrackByRules(target).versionType;
+  for (const { track: target, versionType: targetVersion } of index.playable) {
     if (
       (trackVersion === 'LIVE' && targetVersion === 'STUDIO') ||
       (trackVersion === 'STUDIO' && targetVersion === 'LIVE')
@@ -136,14 +166,16 @@ function isTrackMatchingTargetList(
     }
 
     const sTitle = titleSimilarity(track, target);
+    if (sTitle < minTitleThreshold) continue;
+
     const sArtist = artistSimilarity(track.artists, target.artists);
     if (mode === 'replace') {
-      if (sTitle >= 0.9 && sArtist >= 0.7) {
+      if (sArtist >= 0.7) {
         return true;
       }
     } else {
       if (
-        (sTitle >= 0.85 && sArtist >= 0.6) ||
+        sArtist >= 0.6 ||
         (sTitle >= 0.92 && hasArtistOverlap(track.artists, target.artists))
       ) {
         return true;
@@ -322,33 +354,41 @@ export class DeadTrackMonitorService {
     const settings = this.getSettings(userId);
     const history = this.getHistory(userId);
     const userAccountIds = this.getUserAccounts(userId).map((a) => a.id);
-    const rows =
-      userAccountIds.length > 0
-        ? this.ctx.db
-            .select()
-            .from(deadTrackFindings)
-            .where(inArray(deadTrackFindings.accountId, userAccountIds))
-            .all()
-        : [];
 
     let open = 0;
     let replaced = 0;
     let ignored = 0;
     let recovered = 0;
+    let total = 0;
     const byPlatform: Partial<Record<Platform, number>> = {};
 
-    for (const row of rows) {
-      const status = row.status as DeadTrackStatus;
-      if (status === 'OPEN') {
-        open++;
-        const plat = row.platform as Platform;
-        byPlatform[plat] = (byPlatform[plat] ?? 0) + 1;
-      } else if (status === 'REPLACED') {
-        replaced++;
-      } else if (status === 'IGNORED') {
-        ignored++;
-      } else if (status === 'RECOVERED') {
-        recovered++;
+    if (userAccountIds.length > 0) {
+      const placeholders = userAccountIds.map(() => '?').join(',');
+      const grouped = this.ctx.sqlite
+        .prepare(
+          `SELECT status, platform, COUNT(*) AS cnt
+           FROM dead_track_findings
+           WHERE account_id IN (${placeholders})
+           GROUP BY status, platform`,
+        )
+        .all(...userAccountIds) as Array<{
+        status: DeadTrackStatus;
+        platform: Platform;
+        cnt: number;
+      }>;
+
+      for (const row of grouped) {
+        total += row.cnt;
+        if (row.status === 'OPEN') {
+          open += row.cnt;
+          byPlatform[row.platform] = (byPlatform[row.platform] ?? 0) + row.cnt;
+        } else if (row.status === 'REPLACED') {
+          replaced += row.cnt;
+        } else if (row.status === 'IGNORED') {
+          ignored += row.cnt;
+        } else if (row.status === 'RECOVERED') {
+          recovered += row.cnt;
+        }
       }
     }
 
@@ -363,7 +403,7 @@ export class DeadTrackMonitorService {
         replaced,
         ignored,
         recovered,
-        total: rows.length,
+        total,
         byPlatform,
       },
     };
@@ -381,22 +421,34 @@ export class DeadTrackMonitorService {
     if (userAccountIds.length === 0) {
       return [];
     }
+    const accountNameMap = new Map(accounts.map((a) => [a.id, a.displayName]));
+    if (filters?.accountId && !accountNameMap.has(filters.accountId)) {
+      return [];
+    }
+
+    const conditions = [
+      filters?.accountId
+        ? eq(deadTrackFindings.accountId, filters.accountId)
+        : inArray(deadTrackFindings.accountId, userAccountIds),
+    ];
+    if (filters?.status) {
+      conditions.push(eq(deadTrackFindings.status, filters.status));
+    }
+    if (filters?.platform) {
+      conditions.push(eq(deadTrackFindings.platform, filters.platform));
+    }
+
     const rows = this.ctx.db
       .select()
       .from(deadTrackFindings)
-      .where(inArray(deadTrackFindings.accountId, userAccountIds))
+      .where(and(...conditions))
       .orderBy(desc(deadTrackFindings.lastDetectedAt))
       .all();
 
-    const accountNameMap = new Map(accounts.map((a) => [a.id, a.displayName]));
     const keyword = filters?.search?.trim().toLowerCase() ?? '';
 
     const result: DeadTrackFindingDto[] = [];
     for (const row of rows) {
-      if (filters?.status && row.status !== filters.status) continue;
-      if (filters?.platform && row.platform !== filters.platform) continue;
-      if (filters?.accountId && row.accountId !== filters.accountId) continue;
-
       const dto = this.rowToFindingDto(row, accountNameMap);
       if (keyword) {
         const haystack = [
@@ -661,95 +713,97 @@ export class DeadTrackMonitorService {
             .all();
           const existingMap = new Map(existingRows.map((r) => [r.trackId, r]));
 
-          for (const [trackId, deadTrack] of deadByTrackId.entries()) {
-            deadFoundCount++;
-            const reason: DeadTrackReason = deadTrack.unavailableReason ?? 'UNPLAYABLE';
-            const detail = deadTrack.unavailableDetail ?? null;
-            const trackJson = JSON.stringify(deadTrack);
-            const existing = existingMap.get(trackId);
+          this.ctx.sqlite.transaction(() => {
+            for (const [trackId, deadTrack] of deadByTrackId.entries()) {
+              deadFoundCount++;
+              const reason: DeadTrackReason = deadTrack.unavailableReason ?? 'UNPLAYABLE';
+              const detail = deadTrack.unavailableDetail ?? null;
+              const trackJson = JSON.stringify(deadTrack);
+              const existing = existingMap.get(trackId);
 
-            if (!existing) {
-              this.ctx.db
-                .insert(deadTrackFindings)
-                .values({
-                  id: crypto.randomUUID(),
-                  accountId: target.accountId,
+              if (!existing) {
+                this.ctx.db
+                  .insert(deadTrackFindings)
+                  .values({
+                    id: crypto.randomUUID(),
+                    accountId: target.accountId,
+                    platform: target.platform,
+                    playlistId: target.playlistId,
+                    playlistName: target.playlistName,
+                    trackId,
+                    trackJson,
+                    reason,
+                    detail,
+                    status: 'OPEN',
+                    firstDetectedAt: now,
+                    lastDetectedAt: now,
+                    resolvedAt: null,
+                  })
+                  .run();
+                newDeadCount++;
+                newlyDetected.push({
                   platform: target.platform,
-                  playlistId: target.playlistId,
                   playlistName: target.playlistName,
-                  trackId,
-                  trackJson,
-                  reason,
-                  detail,
-                  status: 'OPEN',
-                  firstDetectedAt: now,
-                  lastDetectedAt: now,
-                  resolvedAt: null,
-                })
-                .run();
-              newDeadCount++;
-              newlyDetected.push({
-                platform: target.platform,
-                playlistName: target.playlistName,
-                title: deadTrack.title,
-                artists: deadTrack.artists,
-              });
-            } else if (existing.status === 'RECOVERED') {
-              this.ctx.db
-                .update(deadTrackFindings)
-                .set({
+                  title: deadTrack.title,
+                  artists: deadTrack.artists,
+                });
+              } else if (existing.status === 'RECOVERED') {
+                this.ctx.db
+                  .update(deadTrackFindings)
+                  .set({
+                    playlistName: target.playlistName,
+                    trackJson,
+                    reason,
+                    detail,
+                    status: 'OPEN',
+                    lastDetectedAt: now,
+                    resolvedAt: null,
+                  })
+                  .where(eq(deadTrackFindings.id, existing.id))
+                  .run();
+                newDeadCount++;
+                newlyDetected.push({
+                  platform: target.platform,
                   playlistName: target.playlistName,
-                  trackJson,
-                  reason,
-                  detail,
-                  status: 'OPEN',
-                  lastDetectedAt: now,
-                  resolvedAt: null,
-                })
-                .where(eq(deadTrackFindings.id, existing.id))
-                .run();
-              newDeadCount++;
-              newlyDetected.push({
-                platform: target.platform,
-                playlistName: target.playlistName,
-                title: deadTrack.title,
-                artists: deadTrack.artists,
-              });
-            } else {
-              // Keep IGNORED / REPLACED / OPEN status intact while refreshing metadata & lastDetectedAt
-              this.ctx.db
-                .update(deadTrackFindings)
-                .set({
-                  playlistName: target.playlistName,
-                  trackJson,
-                  reason,
-                  detail,
-                  lastDetectedAt: now,
-                })
-                .where(eq(deadTrackFindings.id, existing.id))
-                .run();
+                  title: deadTrack.title,
+                  artists: deadTrack.artists,
+                });
+              } else {
+                // Keep IGNORED / REPLACED / OPEN status intact while refreshing metadata & lastDetectedAt
+                this.ctx.db
+                  .update(deadTrackFindings)
+                  .set({
+                    playlistName: target.playlistName,
+                    trackJson,
+                    reason,
+                    detail,
+                    lastDetectedAt: now,
+                  })
+                  .where(eq(deadTrackFindings.id, existing.id))
+                  .run();
+              }
             }
-          }
 
-          // Mark previously OPEN dead tracks that are now playable (or manually removed from a non-empty playlist) as RECOVERED
-          for (const existing of existingRows) {
-            if (
-              existing.status === 'OPEN' &&
-              (playableTrackIds.has(existing.trackId) ||
-                (tracks.length > 0 && !deadByTrackId.has(existing.trackId)))
-            ) {
-              this.ctx.db
-                .update(deadTrackFindings)
-                .set({
-                  status: 'RECOVERED',
-                  lastDetectedAt: now,
-                  resolvedAt: now,
-                })
-                .where(eq(deadTrackFindings.id, existing.id))
-                .run();
-              recoveredCount++;
+            // Mark previously OPEN dead tracks that are now playable (or manually removed from a non-empty playlist) as RECOVERED
+            for (const existing of existingRows) {
+              if (
+                existing.status === 'OPEN' &&
+                (playableTrackIds.has(existing.trackId) ||
+                  (tracks.length > 0 && !deadByTrackId.has(existing.trackId)))
+              ) {
+                this.ctx.db
+                  .update(deadTrackFindings)
+                  .set({
+                    status: 'RECOVERED',
+                    lastDetectedAt: now,
+                    resolvedAt: now,
+                  })
+                  .where(eq(deadTrackFindings.id, existing.id))
+                  .run();
+                recoveredCount++;
+              }
             }
-          }
+          })();
         } catch (err) {
           errors.push(
             `[${target.accountName} / ${target.playlistName}] ${err instanceof Error ? err.message : String(err)}`,
@@ -949,6 +1003,7 @@ export class DeadTrackMonitorService {
     });
 
     const sourceCls = classifyTrackByRules(finding.track);
+    const targetTrackIndex = targetTracks ? buildTargetTrackIndex(targetTracks) : undefined;
     const scored: MatchCandidate[] = [];
     for (const cand of filtered) {
       const cls = classifyTrackByRules(cand);
@@ -1011,7 +1066,7 @@ export class DeadTrackMonitorService {
       reasonParts.push(`版本=${cls.versionType}`);
 
       const candAlreadyInTarget = targetTracks
-        ? isTrackMatchingTargetList(cand, targetTracks, 'alternatives')
+        ? isTrackMatchingTargetList(cand, targetTracks, 'alternatives', targetTrackIndex)
         : undefined;
 
       scored.push({
@@ -1034,7 +1089,7 @@ export class DeadTrackMonitorService {
     scored.sort((a, b) => b.score - a.score);
     const limitedCandidates = scored.slice(0, limit);
     const findingAlreadyInTarget = targetTracks
-      ? isTrackMatchingTargetList(finding.track, targetTracks, 'alternatives')
+      ? isTrackMatchingTargetList(finding.track, targetTracks, 'alternatives', targetTrackIndex)
       : false;
     const alreadyInTargetPlaylist = targetTracks
       ? Boolean(findingAlreadyInTarget || limitedCandidates[0]?.alreadyInTargetPlaylist)

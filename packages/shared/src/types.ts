@@ -35,6 +35,8 @@ export interface PlatformAccountDto {
   serverUrl?: string | null;
   oauthRedirectUri?: string | null;
   hasWebSearchToken?: boolean;
+  hasRefreshToken?: boolean;
+  cookieRefreshedAt?: number | null;
   healthStatus: AuthHealthStatus;
   healthMessage: string | null;
   lastCheckedAt: number | null;
@@ -716,6 +718,7 @@ export interface LibraryArtistSummaryDto {
   trackCount: number;
   albumCount: number;
   platforms: Platform[];
+  avatarUrl?: string;
   coverUrl?: string;
   starredCount: number;
   deadCount: number;
@@ -849,6 +852,8 @@ export interface InsightsOverviewDto {
     artist: string;
     trackCount: number;
     platforms: Platform[];
+    avatarUrl?: string;
+    coverUrl?: string;
   }>;
   versionDistribution: Array<{
     versionType: TrackVersionType;
@@ -1142,6 +1147,14 @@ export interface VideoChaptersParseResultDto {
 // Phase 9: Smart Playlists, Ephemeral Official Archives & Scrobble Integration
 // =============================================================================
 
+export interface SmartPlaylistSampleTrackDto {
+  title: string;
+  artist: string;
+  album?: string;
+  coverUrl?: string;
+  durationMs?: number;
+}
+
 export interface SmartPlaylistRuleDto {
   id: string;
   name: string;
@@ -1158,6 +1171,9 @@ export interface SmartPlaylistRuleDto {
   pollIntervalMinutes: number;
   enabled: boolean;
   matchedCountPreview?: number;
+  totalDurationMs?: number;
+  previewCovers?: string[];
+  previewTracks?: SmartPlaylistSampleTrackDto[];
   lastRunAt: number | null;
   lastMatchedCount: number;
   lastAddedCount: number;
@@ -1356,6 +1372,27 @@ export interface LocalMusicFolderDto {
   lastScannedAt: number | null;
   lastScanDurationMs: number | null;
   createdAt: number;
+}
+
+export interface LocalDirectoryEntryDto {
+  name: string;
+  path: string;
+}
+
+export interface BrowseLocalDirectoryDto {
+  platform: string;
+  currentPath: string;
+  parentPath: string | null;
+  roots: Array<{ label: string; path: string }>;
+  entries: LocalDirectoryEntryDto[];
+  audioFileCount: number;
+  nativePickerSupported: boolean;
+}
+
+export interface PickLocalDirectoryResultDto {
+  supported: boolean;
+  cancelled: boolean;
+  path: string | null;
 }
 
 export interface LocalMusicTrackDto {
@@ -1629,6 +1666,7 @@ export interface DailyDiscoveryRunDto {
   exploreArtistCount: number;
   aiUsed: boolean;
   themeLabel?: string | null;
+  vinylTitle?: string | null;
   pushedTargets: DailyDiscoveryPushResultDto[];
   summary: string;
   createdAt: number;
@@ -1637,6 +1675,8 @@ export interface DailyDiscoveryRunDto {
 
 export interface DailyDiscoveryArtistAffinityDto {
   name: string;
+  avatarUrl?: string;
+  coverUrl?: string;
   trackCount: number;
   starredCount: number;
   recentTrackCount?: number;
@@ -2125,6 +2165,7 @@ export interface DashboardMosaicCoverDto {
 export interface DashboardTopArtistDto {
   name: string;
   trackCount: number;
+  avatarUrl?: string;
   coverUrl?: string;
   sampleTrackTitle?: string;
 }

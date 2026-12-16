@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Ban,
+  ArrowRight,
   Check,
-  CheckCircle2,
+  Disc3,
   ExternalLink,
-  HelpCircle,
-  ListPlus,
+  Film,
+  Loader2,
   Music2,
+  Pause,
+  Play,
   RefreshCw,
+  ScanSearch,
   Search,
-  Sparkles,
-  Wand2,
+  X,
 } from 'lucide-react';
 import type {
   MusicContentCategory,
@@ -27,13 +29,10 @@ import { MusicPurifierEmblem } from './EmptyIllustrations';
 import { PlatformLogo } from './PlatformLogos';
 import {
   Button,
-  Card,
-  CardBody,
   EmptyState,
   FormField,
   Input,
   Modal,
-  Pill,
   SegmentedControl,
   Select,
   Switch,
@@ -41,6 +40,234 @@ import {
   type SelectOption,
 } from './ui';
 import { useI18n } from '../lib/i18n';
+
+interface PurifierFilmstripCardProps {
+  item: MusicPurifyItemDto;
+  index: number;
+  isSaving: boolean;
+  isPlaying: boolean;
+  categoryLabel: string;
+  cutCueTitle: string;
+  restoreCueTitle: string;
+  uncertainLabel: string;
+  keepAudioLabel: string;
+  muteTagLabel: string;
+  pausePreviewTitle: string;
+  playPreviewTitle: string;
+  onToggleVerdict: (item: MusicPurifyItemDto, nextVerdict: MusicContentVerdict) => void;
+  onTogglePreview: (trackKey: string, previewUrl?: string) => void;
+}
+
+const PurifierFilmstripCard = memo(function PurifierFilmstripCard({
+  item,
+  index,
+  isSaving,
+  isPlaying,
+  categoryLabel,
+  cutCueTitle,
+  restoreCueTitle,
+  uncertainLabel,
+  keepAudioLabel,
+  muteTagLabel,
+  pausePreviewTitle,
+  playPreviewTitle,
+  onToggleVerdict,
+  onTogglePreview,
+}: PurifierFilmstripCardProps) {
+  const { track, classification } = item;
+  const isMusic = classification.verdict === 'MUSIC';
+  const isNonMusic = classification.verdict === 'NON_MUSIC';
+  const isUncertain = classification.verdict === 'UNCERTAIN';
+  const frameNo = String(index + 1).padStart(2, '0');
+  const durationShort =
+    track.durationMs && track.durationMs > 0 ? formatDuration(track.durationMs) : '--:--';
+  const showNamedCategory =
+    classification.category !== 'other' && classification.category !== 'song';
+
+  const handleFlipFrame = () => {
+    if (isSaving) return;
+    onToggleVerdict(item, isMusic ? 'NON_MUSIC' : 'MUSIC');
+  };
+
+  return (
+    <article className="group/cell flex flex-col bg-[#0a0b0e] select-none">
+      {/* Top 35mm Film Edge: Clean Frame Index + Category + Square Sprockets */}
+      <div className="px-2 pt-1.5 pb-1.5 bg-[#0a0b0e] space-y-1.5 border-t border-white/[0.05]">
+        <div className="flex items-center justify-between gap-2 text-[9.5px] font-mono tracking-wider px-1">
+          <span className="text-amber-200/50">{frameNo}</span>
+          <span
+            className={cn(
+              'truncate font-sans text-[10px]',
+              isMusic ? 'text-zinc-400' : 'text-zinc-600',
+            )}
+          >
+            {showNamedCategory ? categoryLabel : ''}
+          </span>
+        </div>
+        <FilmSprocketRow holes={8} />
+      </div>
+
+      {/* Center 16:9 Cinema Frame (clean NLE clip enable/disable — zero red slash, zero clutter) */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={handleFlipFrame}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handleFlipFrame();
+          }
+        }}
+        title={isMusic ? cutCueTitle : restoreCueTitle}
+        className={cn(
+          'group/frame relative aspect-video mx-[3px] rounded-[4px] overflow-hidden bg-[#15171d] cursor-pointer transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f9734c]',
+          isMusic
+            ? 'ring-1 ring-white/[0.08] group-hover/cell:ring-white/30'
+            : 'ring-1 ring-white/[0.04] group-hover/cell:ring-white/20',
+        )}
+      >
+        {/* Video Frame Cover Art */}
+        {track.coverUrl ? (
+          <img
+            src={track.coverUrl}
+            alt={track.title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            className={cn(
+              'size-full object-cover transition-all duration-300',
+              isMusic && 'group-hover/cell:scale-[1.02] brightness-95',
+              isNonMusic &&
+                'grayscale opacity-40 brightness-[0.75] group-hover/cell:opacity-60',
+              isUncertain &&
+                'saturate-[0.65] brightness-[0.8] group-hover/cell:brightness-95',
+            )}
+            decoding="async"
+          />
+        ) : (
+          <div className="size-full grid place-items-center bg-gradient-to-br from-[#1b1d24] to-[#111216] text-zinc-600">
+            <Disc3 className="size-8" aria-hidden="true" />
+          </div>
+        )}
+
+        {/* Bottom Editorial Scrim for Crisp Title Legibility */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[62%] bg-gradient-to-t from-black/92 via-black/45 to-transparent"
+        />
+
+        {/* Uncertain Frame Minimal Indicator */}
+        {isUncertain && (
+          <span className="pointer-events-none absolute top-2 left-2 px-1.5 py-0.5 rounded-[4px] bg-black/80 border border-amber-400/40 text-[10px] font-medium text-amber-200">
+            {uncertainLabel}
+          </span>
+        )}
+
+        {/* Top-Right Compact Utility Actions (Preview Audio + External Video Link) */}
+        <div className="absolute top-2 right-2 z-10 flex items-center gap-1 opacity-0 group-hover/cell:opacity-100 transition-opacity">
+          {track.previewUrl && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePreview(classification.trackKey, track.previewUrl);
+              }}
+              title={isPlaying ? pausePreviewTitle : playPreviewTitle}
+              className={cn(
+                'size-6 rounded-full grid place-items-center transition-colors cursor-pointer',
+                isPlaying
+                  ? 'bg-[#c94a22] text-white'
+                  : 'bg-black/80 hover:bg-black/90 text-white border border-white/20',
+              )}
+            >
+              {isPlaying ? (
+                <Pause className="size-2.5 fill-current" />
+              ) : (
+                <Play className="size-2.5 fill-current ml-0.5" />
+              )}
+            </button>
+          )}
+          {track.externalUrl && (
+            <a
+              href={track.externalUrl}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              title={track.title}
+              className="size-6 rounded-full bg-black/80 hover:bg-black/90 text-white border border-white/20 grid place-items-center transition-colors"
+            >
+              <ExternalLink className="size-2.5" />
+            </a>
+          )}
+        </div>
+
+        {/* Bottom Frame Title + Channel */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 px-2.5 pb-2 pt-4">
+          <div
+            className={cn(
+              'text-[12px] font-semibold leading-snug truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] transition-colors',
+              isNonMusic ? 'text-zinc-500 line-through decoration-zinc-500/70' : 'text-white',
+            )}
+          >
+            {track.title}
+          </div>
+          <div
+            className={cn(
+              'text-[10px] truncate mt-0.5',
+              isNonMusic ? 'text-zinc-600' : 'text-zinc-300/75',
+            )}
+          >
+            {track.channelName || track.artists.join(' / ')}
+          </div>
+        </div>
+      </div>
+
+      {/* Parallel Audio-Stem Track Directly Beneath Video Frame (clear active/skipped toggle) */}
+      <div className="px-[3px] pt-[5px] pb-[4px] bg-[#0a0b0e]">
+        <button
+          type="button"
+          onClick={handleFlipFrame}
+          className={cn(
+            'w-full h-[28px] rounded-[4px] px-2.5 border flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[#f9734c]/70',
+            isMusic
+              ? 'border-transparent bg-gradient-to-r from-[#c94a22] to-[#db5c30] hover:from-[#d45228] hover:to-[#e36538] text-white shadow-[0_2px_8px_rgba(201,74,34,0.28),inset_0_1px_0_rgba(255,255,255,0.18)]'
+              : isUncertain
+                ? 'border-dashed border-amber-400/40 bg-[#1d1c17] hover:bg-[#27241c] text-amber-200'
+                : 'border-dashed border-white/[0.1] hover:border-white/[0.2] bg-[#13151b] hover:bg-[#1c1f28] text-zinc-500 hover:text-zinc-200',
+          )}
+        >
+          <span className="inline-flex items-center gap-1.5 text-[10.5px] font-medium whitespace-nowrap shrink-0">
+            {isMusic ? (
+              <>
+                <Music2 className="size-3 shrink-0" aria-hidden="true" />
+                <span>{keepAudioLabel}</span>
+              </>
+            ) : isUncertain ? (
+              <span>{uncertainLabel}</span>
+            ) : (
+              <span>{muteTagLabel}</span>
+            )}
+          </span>
+
+          <FilmAudioWaveform
+            seed={classification.trackKey}
+            active={isMusic}
+            muted={isNonMusic}
+            playing={isPlaying}
+          />
+        </button>
+      </div>
+
+      {/* Bottom 35mm Film Edge: Single Timecode Print + Sprocket Perforations */}
+      <div className="px-2 pt-1 pb-1.5 bg-[#0a0b0e] space-y-1.5 border-b border-white/[0.06]">
+        <div className="flex items-center justify-between text-[8.5px] font-mono tracking-wider text-zinc-500 px-1">
+          <span>A-{frameNo}</span>
+          <span>{durationShort}</span>
+        </div>
+        <FilmSprocketRow holes={8} />
+      </div>
+    </article>
+  );
+});
 
 interface Props {
   accounts: PlatformAccountDto[];
@@ -62,6 +289,84 @@ function getCategoryTranslationKey(category: MusicContentCategory) {
   return `purifier.cat.${category}` as const;
 }
 
+/** Deterministic SVG audio waveform rendered inside the parallel 35mm audio stem track */
+function FilmAudioWaveform({
+  seed,
+  active,
+  muted,
+  playing,
+}: {
+  seed: string;
+  active: boolean;
+  muted: boolean;
+  playing: boolean;
+}) {
+  const heights = useMemo(() => {
+    let h = 2166136261;
+    for (let i = 0; i < seed.length; i += 1) {
+      h ^= seed.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const bars: number[] = [];
+    const count = 28;
+    for (let i = 0; i < count; i += 1) {
+      h = Math.imul(h ^ (i * 1597334677), 16777619) >>> 0;
+      // Musical envelope: higher energy in middle, gentle taper on ends
+      const env = Math.sin(((i + 0.5) / count) * Math.PI);
+      const raw = 20 + (h % 80);
+      bars.push(Math.max(16, Math.min(96, Math.round(raw * (0.45 + 0.55 * env)))));
+    }
+    return bars;
+  }, [seed]);
+
+  return (
+    <svg
+      viewBox="0 0 112 20"
+      className={cn(
+        'h-[16px] flex-1 min-w-[54px] max-w-[116px]',
+        active
+          ? 'text-white/90'
+          : muted
+            ? 'text-zinc-600/65'
+            : 'text-amber-300/65',
+        playing && 'animate-pulse',
+      )}
+      aria-hidden="true"
+      preserveAspectRatio="none"
+    >
+      {heights.map((pct, i) => {
+        const barH = muted ? Math.max(2, (pct / 100) * 5.5) : Math.max(3, (pct / 100) * 16);
+        const y = (20 - barH) / 2;
+        return (
+          <rect
+            key={i}
+            x={i * 4 + 0.8}
+            y={y}
+            width={2.1}
+            height={barH}
+            rx={0.9}
+            fill="currentColor"
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
+/** Authentic 35mm cinema sprocket perforation strip */
+function FilmSprocketRow({ holes = 8 }: { holes?: number }) {
+  return (
+    <div aria-hidden="true" className="flex items-center justify-between gap-2 px-1">
+      {Array.from({ length: holes }).map((_, i) => (
+        <span
+          key={i}
+          className="w-[12px] h-[7.5px] rounded-[2px] bg-[#252730] border border-black/80 shadow-[inset_0_1px_2px_rgba(0,0,0,0.85),0_0.5px_0_rgba(255,255,255,0.08)]"
+        />
+      ))}
+    </div>
+  );
+}
+
 export function MusicPurifierPanel({
   accounts,
   onNotify,
@@ -77,10 +382,7 @@ export function MusicPurifierPanel({
     return [...mixed, ...others];
   }, [accounts]);
 
-  const writableAccounts = useMemo(
-    () => accounts.filter(isWritableAccount),
-    [accounts],
-  );
+  const writableAccounts = useMemo(() => accounts.filter(isWritableAccount), [accounts]);
 
   const [accountId, setAccountId] = useState<string>('');
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
@@ -96,6 +398,10 @@ export function MusicPurifierPanel({
   const [savingOverrideKeys, setSavingOverrideKeys] = useState<Set<string>>(new Set());
   const [batchUpdating, setBatchUpdating] = useState(false);
 
+  // Lightweight inline preview audio state (when previewUrl is available)
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playingPreviewKey, setPlayingPreviewKey] = useState<string | null>(null);
+
   // Extract standalone playlist modal state
   const [extractOpen, setExtractOpen] = useState(false);
   const [targetAccountId, setTargetAccountId] = useState<string>('');
@@ -107,6 +413,59 @@ export function MusicPurifierPanel({
   const [extracting, setExtracting] = useState(false);
 
   const playlistsAbortRef = useRef<AbortController | null>(null);
+
+  const stopPreviewAudio = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      audioRef.current = null;
+    }
+    setPlayingPreviewKey(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      const audio = audioRef.current;
+      if (audio) {
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+        audioRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleTogglePreviewAudio = useCallback(
+    (trackKey: string, previewUrl?: string) => {
+      if (!previewUrl) return;
+      if (playingPreviewKey === trackKey) {
+        stopPreviewAudio();
+        return;
+      }
+      stopPreviewAudio();
+      const audio = new Audio(previewUrl);
+      audioRef.current = audio;
+      setPlayingPreviewKey(trackKey);
+      audio.onended = () => {
+        setPlayingPreviewKey((cur) => (cur === trackKey ? null : cur));
+      };
+      audio.onerror = () => {
+        setPlayingPreviewKey((cur) => (cur === trackKey ? null : cur));
+        onNotify(t('common.audioPreviewIsCurrently'), true);
+      };
+      audio.play().catch(() => {
+        setPlayingPreviewKey((cur) => (cur === trackKey ? null : cur));
+        onNotify(t('common.browserBlockedOrFailed'), true);
+      });
+    },
+    [playingPreviewKey, stopPreviewAudio, onNotify, t],
+  );
 
   // Auto-select first YouTube / YT Music / Bilibili account
   useEffect(() => {
@@ -127,6 +486,7 @@ export function MusicPurifierPanel({
   // Load source playlists when account changes
   useEffect(() => {
     playlistsAbortRef.current?.abort();
+    stopPreviewAudio();
     if (!accountId) {
       setPlaylists([]);
       setPlaylistId('');
@@ -163,7 +523,7 @@ export function MusicPurifierPanel({
       });
 
     return () => ctrl.abort();
-  }, [accountId, onNotify]);
+  }, [accountId, onNotify, stopPreviewAudio]);
 
   const selectedPlaylist = useMemo(
     () => playlists.find((p) => p.id === playlistId) ?? null,
@@ -173,6 +533,7 @@ export function MusicPurifierPanel({
   const runScan = useCallback(
     async (forceReclassify = false) => {
       if (!accountId || !playlistId) return;
+      stopPreviewAudio();
       setScanning(true);
       try {
         const res = await api.scanPlaylistMusicPurifier({
@@ -207,11 +568,18 @@ export function MusicPurifierPanel({
         setScanning(false);
       }
     },
-    [accountId, playlistId, selectedPlaylist?.name, useAi, onNotify, t],
+    [accountId, playlistId, selectedPlaylist?.name, useAi, onNotify, t, stopPreviewAudio],
   );
 
   const applyLocalOverrides = useCallback(
-    (updatedItems: Array<{ trackKey: string; verdict: MusicContentVerdict; reason: string; category: MusicContentCategory }>) => {
+    (
+      updatedItems: Array<{
+        trackKey: string;
+        verdict: MusicContentVerdict;
+        reason: string;
+        category: MusicContentCategory;
+      }>,
+    ) => {
       setScanResult((prev) => {
         if (!prev) return prev;
         const patchMap = new Map(updatedItems.map((u) => [u.trackKey, u]));
@@ -237,7 +605,7 @@ export function MusicPurifierPanel({
           else if (nextCls.verdict === 'NON_MUSIC') nonMusicCount += 1;
           else uncertainCount += 1;
           if (nextCls.source === 'MANUAL') manualCount += 1;
-          return { ...item, classification: nextCls };
+          return patch ? { ...item, classification: nextCls } : item;
         });
 
         return {
@@ -253,42 +621,95 @@ export function MusicPurifierPanel({
     [],
   );
 
-  const handleToggleItemVerdict = async (
-    item: MusicPurifyItemDto,
-    nextVerdict: MusicContentVerdict,
-  ) => {
-    const key = item.classification.trackKey;
-    setSavingOverrideKeys((prev) => new Set(prev).add(key));
-    try {
-      const res = await api.overrideMusicPurifier({
-        overrides: [
-          {
-            platform: item.track.platform,
-            trackId: item.track.trackId,
-            verdict: nextVerdict,
-            category: nextVerdict === 'MUSIC' ? 'song' : 'other',
-          },
-        ],
-      });
-      applyLocalOverrides(res.items);
-      // Sync selection checkbox automatically when flipping verdict
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+
+  const handleToggleItemVerdict = useCallback(
+    async (item: MusicPurifyItemDto, nextVerdict: MusicContentVerdict) => {
+      const key = item.classification.trackKey;
+      const prevClassification = item.classification;
+      const prevSelected = selectedIdsRef.current.has(item.track.trackId);
+      const nextCategory: MusicContentCategory =
+        nextVerdict === 'MUSIC'
+          ? prevClassification.category === 'other'
+            ? 'song'
+            : prevClassification.category
+          : prevClassification.category;
+
+      // 1. Optimistic instant UI flip (zero blocking spinner!)
+      applyLocalOverrides([
+        {
+          trackKey: key,
+          verdict: nextVerdict,
+          category: nextCategory,
+          reason: prevClassification.reason,
+        },
+      ]);
       setSelectedIds((prev) => {
         const next = new Set(prev);
         if (nextVerdict === 'MUSIC') next.add(item.track.trackId);
         else next.delete(item.track.trackId);
         return next;
       });
-      onNotify(t('purifier.overrideSaved', { count: res.updated }));
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), true);
-    } finally {
-      setSavingOverrideKeys((prev) => {
-        const next = new Set(prev);
-        next.delete(key);
-        return next;
-      });
-    }
-  };
+
+      // 2. Persist override quietly in background; roll back cleanly on failure
+      setSavingOverrideKeys((prev) => new Set(prev).add(key));
+      try {
+        const res = await api.overrideMusicPurifier({
+          overrides: [
+            {
+              platform: item.track.platform,
+              trackId: item.track.trackId,
+              verdict: nextVerdict,
+              category: nextCategory,
+            },
+          ],
+        });
+        applyLocalOverrides(res.items);
+      } catch (err) {
+        // Roll back optimistic state on error
+        setScanResult((prev) => {
+          if (!prev) return prev;
+          let musicCount = 0;
+          let nonMusicCount = 0;
+          let uncertainCount = 0;
+          let manualCount = 0;
+          const rolledItems = prev.items.map((it) => {
+            const cls = it.classification.trackKey === key ? prevClassification : it.classification;
+            if (cls.verdict === 'MUSIC') musicCount += 1;
+            else if (cls.verdict === 'NON_MUSIC') nonMusicCount += 1;
+            else uncertainCount += 1;
+            if (cls.source === 'MANUAL') manualCount += 1;
+            return it.classification.trackKey === key
+              ? { ...it, classification: prevClassification }
+              : it;
+          });
+          return {
+            ...prev,
+            musicCount,
+            nonMusicCount,
+            uncertainCount,
+            manualCount,
+            items: rolledItems,
+          };
+        });
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          if (prevSelected) next.add(item.track.trackId);
+          else next.delete(item.track.trackId);
+          return next;
+        });
+        onNotify(err instanceof Error ? err.message : String(err), true);
+      } finally {
+        setSavingOverrideKeys((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
+    },
+    [applyLocalOverrides, onNotify],
+  );
 
   const handleBatchMark = async (nextVerdict: MusicContentVerdict) => {
     if (!scanResult || selectedIds.size === 0) return;
@@ -338,6 +759,32 @@ export function MusicPurifierPanel({
       return true;
     });
   }, [scanResult, verdictFilter, searchQuery]);
+
+  const [filmstripRenderLimit, setFilmstripRenderLimit] = useState(40);
+  const filmstripScrollRef = useRef<HTMLDivElement | null>(null);
+  const filmstripLoadMoreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setFilmstripRenderLimit(40);
+  }, [verdictFilter, searchQuery, scanResult?.accountId, scanResult?.playlistId]);
+
+  const hasMoreFilmstripItems = filteredItems.length > filmstripRenderLimit;
+
+  useEffect(() => {
+    if (!hasMoreFilmstripItems) return;
+    const sentinel = filmstripLoadMoreRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setFilmstripRenderLimit((n) => n + 40);
+        }
+      },
+      { root: filmstripScrollRef.current, rootMargin: '240px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreFilmstripItems, filmstripRenderLimit]);
 
   // Open extract modal with smart defaults (same account if writable, else first writable)
   const openExtractModal = () => {
@@ -465,178 +912,248 @@ export function MusicPurifierPanel({
 
   if (sortedAccounts.length === 0) {
     return (
-      <Card>
-        <CardBody>
-          <EmptyState
-            illustration={<MusicPurifierEmblem />}
-            title={t('purifier.noAccountTitle')}
-            description={t('purifier.noAccountDesc')}
-            action={
-              onNavigateAccounts ? (
-                <Button variant="primary" size="sm" onClick={onNavigateAccounts}>
-                  {t('videoLibrary.goConnectAccount')}
-                </Button>
-              ) : undefined
-            }
-          />
-        </CardBody>
-      </Card>
+      <section className="rounded-2xl bg-white dark:bg-zinc-900 border border-stone-200/85 dark:border-zinc-800 p-8 shadow-[0_1px_4px_rgba(20,20,19,0.03)]">
+        <EmptyState
+          illustration={<MusicPurifierEmblem />}
+          title={t('purifier.noAccountTitle')}
+          description={t('purifier.noAccountDesc')}
+          action={
+            onNavigateAccounts ? (
+              <Button variant="primary" size="sm" onClick={onNavigateAccounts}>
+                {t('videoLibrary.goConnectAccount')}
+              </Button>
+            ) : undefined
+          }
+        />
+      </section>
     );
   }
 
   return (
     <div className="space-y-4">
-      {/* Intro & Controls Card */}
-      <Card>
-        <CardBody className="space-y-4">
-          <div className="flex items-start gap-3">
-            <div className="size-9 rounded-xl bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 grid place-items-center shrink-0 mt-0.5">
-              <Sparkles className="size-4.5" aria-hidden="true" />
+      {/* 1. Compact Pure-White Top Control Bar (Source Folder + AI Switch + Scan + Extract CTA) */}
+      <section className="rounded-2xl bg-white dark:bg-zinc-900 border border-stone-200/85 dark:border-zinc-800 shadow-[0_1px_4px_rgba(20,20,19,0.03)] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <div className="w-[176px] shrink-0">
+            <Select
+              size="sm"
+              value={accountId}
+              options={accountOptions}
+              placeholder={t('purifier.selectAccountPlaceholder')}
+              onValueChange={setAccountId}
+              aria-label={t('purifier.selectAccount')}
+            />
+          </div>
+
+          <div className="w-[200px] shrink-0">
+            <Select
+              size="sm"
+              value={playlistId}
+              options={playlistOptions}
+              disabled={loadingPlaylists || playlists.length === 0}
+              placeholder={
+                loadingPlaylists
+                  ? t('purifier.loadingPlaylists')
+                  : t('purifier.selectPlaylistPlaceholder')
+              }
+              onValueChange={(val) => {
+                setPlaylistId(val);
+                setScanResult(null);
+                setSelectedIds(new Set());
+                stopPreviewAudio();
+              }}
+              aria-label={t('purifier.selectPlaylist')}
+            />
+          </div>
+
+          {scanResult && (
+            <span className="hidden xl:inline-flex items-center gap-1.5 pl-2 ml-0.5 border-l border-stone-200/80 dark:border-zinc-800 text-[11px] font-mono text-stone-400 dark:text-zinc-500">
+              <span
+                className={cn(
+                  'size-1.5 rounded-full',
+                  scanResult.aiAvailable ? 'bg-[#141413] dark:bg-zinc-200' : 'bg-[#c94a22]',
+                )}
+              />
+              <span>
+                {scanResult.aiAvailable
+                  ? t('purifier.aiReady', { model: scanResult.aiModel || 'LLM' })
+                  : t('purifier.aiDisabledHint')}
+              </span>
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 ml-auto shrink-0">
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-stone-600 dark:text-zinc-300 cursor-pointer select-none pr-1">
+            <span>{t('purifier.useAiLabel')}</span>
+            <Switch
+              checked={useAi}
+              onChange={setUseAi}
+              ariaLabel={t('purifier.useAiLabel')}
+            />
+          </label>
+
+          <Button
+            variant={scanResult ? 'secondary' : 'primary'}
+            size="sm"
+            loading={scanning}
+            disabled={!accountId || !playlistId || loadingPlaylists}
+            onClick={() => void runScan(false)}
+          >
+            {!scanning && <ScanSearch className="size-3.5" aria-hidden="true" />}
+            {scanning ? t('purifier.scanning') : t('purifier.scanBtn')}
+          </Button>
+
+          {scanResult && (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                iconOnly
+                disabled={scanning}
+                title={t('purifier.rescanAiBtn')}
+                aria-label={t('purifier.rescanAiBtn')}
+                onClick={() => void runScan(true)}
+              >
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+              </Button>
+
+              <button
+                type="button"
+                disabled={selectedIds.size === 0 || writableAccounts.length === 0}
+                onClick={openExtractModal}
+                className="h-8 px-3.5 rounded-lg bg-[#141413] hover:bg-[#c94a22] text-white dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-[#e86b3c] dark:hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 shadow-[0_2px_8px_rgba(20,20,19,0.14)]"
+              >
+                <span>{t('purifier.extractBtn', { count: selectedIds.size })}</span>
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* 2. Scheme D: 35mm Cinema Filmstrip & Parallel Audio-Stem Separation Editing Table */}
+      {!scanResult ? (
+        <section className="rounded-[24px] bg-gradient-to-b from-[#17181d] via-[#121317] to-[#0d0e11] border border-white/[0.08] ring-1 ring-black/45 shadow-[0_20px_48px_rgba(14,14,18,0.2)] overflow-hidden text-zinc-200">
+          {/* Top Decorative 35mm Sprocket Strip */}
+          <div className="px-4 py-2 bg-[#0a0b0e] border-b border-white/[0.06]">
+            <FilmSprocketRow holes={24} />
+          </div>
+
+          <div className="py-16 px-6 text-center space-y-3">
+            <div className="size-12 rounded-2xl bg-white/[0.05] border border-white/[0.09] mx-auto grid place-items-center text-zinc-300">
+              {scanning ? (
+                <Loader2 className="size-5 animate-spin text-[#f9734c]" />
+              ) : (
+                <Film className="size-5" aria-hidden="true" />
+              )}
             </div>
-            <div className="min-w-0 space-y-1">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                {t('purifier.bannerTitle')}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-                {t('purifier.bannerDesc')}
+            <div className="space-y-1 max-w-md mx-auto">
+              <h3 className="text-sm font-semibold text-white">
+                {scanning ? t('purifier.scanning') : t('purifier.emptyHintTitle')}
+              </h3>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                {t('purifier.emptyHintDesc')}
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-            <div className="md:col-span-4">
-              <FormField label={t('purifier.selectAccount')}>
-                <Select
-                  size="sm"
-                  value={accountId}
-                  options={accountOptions}
-                  placeholder={t('purifier.selectAccountPlaceholder')}
-                  onValueChange={setAccountId}
-                />
-              </FormField>
-            </div>
-
-            <div className="md:col-span-5">
-              <FormField label={t('purifier.selectPlaylist')}>
-                <Select
-                  size="sm"
-                  value={playlistId}
-                  options={playlistOptions}
-                  disabled={loadingPlaylists || playlists.length === 0}
-                  placeholder={
-                    loadingPlaylists
-                      ? t('purifier.loadingPlaylists')
-                      : t('purifier.selectPlaylistPlaceholder')
-                  }
-                  onValueChange={(val) => {
-                    setPlaylistId(val);
-                    setScanResult(null);
-                    setSelectedIds(new Set());
-                  }}
-                />
-              </FormField>
-            </div>
-
-            <div className="md:col-span-3 flex items-center gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                className="flex-1"
-                loading={scanning}
-                disabled={!accountId || !playlistId || loadingPlaylists}
-                onClick={() => runScan(false)}
-              >
-                {!scanning && <Wand2 className="size-3.5" aria-hidden="true" />}
-                {scanning ? t('purifier.scanning') : t('purifier.scanBtn')}
-              </Button>
-              {scanResult && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={scanning}
-                  title={t('purifier.rescanAiBtn')}
-                  onClick={() => runScan(true)}
-                >
-                  <RefreshCw className="size-3.5" aria-hidden="true" />
-                </Button>
-              )}
-            </div>
+          {/* Bottom Decorative 35mm Sprocket Strip */}
+          <div className="px-4 py-2 bg-[#0a0b0e] border-t border-white/[0.06]">
+            <FilmSprocketRow holes={24} />
           </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800/80">
-            <div className="flex items-center gap-2.5">
-              <Switch
-                checked={useAi}
-                onChange={setUseAi}
-                aria-label={t('purifier.useAiLabel')}
-              />
-              <span className="text-xs font-medium text-slate-700 dark:text-zinc-300">
-                {t('purifier.useAiLabel')}
-              </span>
-              {scanResult && (
-                scanResult.aiAvailable ? (
-                  <Pill tone="info">
-                    {t('purifier.aiReady', { model: scanResult.aiModel || 'LLM' })}
-                  </Pill>
-                ) : (
-                  <span className="text-[11px] text-amber-600 dark:text-amber-400">
-                    {t('purifier.aiDisabledHint')}
-                  </span>
-                )
-              )}
-            </div>
-            {selectedAccount && (
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
-                <PlatformLogo platform={selectedAccount.platform} className="size-3.5" />
-                <span>{getPlatformLabel(selectedAccount.platform, isEn)}</span>
-                {selectedPlaylist?.trackCount != null && (
-                  <span className="font-mono">· {selectedPlaylist.trackCount}</span>
+        </section>
+      ) : (
+        <div className="space-y-3">
+          {/* Dark Recessed 35mm Cinema Lightbox */}
+          <section className="rounded-[24px] bg-[#101115] border border-white/[0.09] ring-1 ring-black/50 shadow-[0_20px_48px_rgba(14,14,18,0.22),inset_0_1px_0_rgba(255,255,255,0.08)] overflow-hidden">
+            {filteredItems.length === 0 ? (
+              <div className="py-16 px-4 text-center text-xs font-mono text-zinc-500">
+                {t('purifier.noFilteredItems')}
+              </div>
+            ) : (
+              <div ref={filmstripScrollRef} className="p-3 sm:p-4 max-h-[650px] overflow-y-auto">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-y-5 gap-x-0">
+                  {filteredItems.slice(0, filmstripRenderLimit).map((item, idx) => (
+                    <PurifierFilmstripCard
+                      key={item.classification.trackKey}
+                      item={item}
+                      index={idx}
+                      isSaving={savingOverrideKeys.has(item.classification.trackKey)}
+                      isPlaying={playingPreviewKey === item.classification.trackKey}
+                      categoryLabel={t(getCategoryTranslationKey(item.classification.category))}
+                      cutCueTitle={t('purifier.filmCutCue')}
+                      restoreCueTitle={t('purifier.filmRestoreCue')}
+                      uncertainLabel={t('purifier.filmUncertainLabel')}
+                      keepAudioLabel={t('purifier.filmKeepAudio')}
+                      muteTagLabel={t('purifier.filmMuteTag')}
+                      pausePreviewTitle={t('common.pausePreview')}
+                      playPreviewTitle={t('common.play30sPreview')}
+                      onToggleVerdict={handleToggleItemVerdict}
+                      onTogglePreview={handleTogglePreviewAudio}
+                    />
+                  ))}
+                </div>
+                {hasMoreFilmstripItems && (
+                  <div ref={filmstripLoadMoreRef} className="pt-4 pb-1 flex justify-center">
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => setFilmstripRenderLimit((n) => n + 40)}
+                    >
+                      {t('common.loadMoreTracks', { count: filteredItems.length - filmstripRenderLimit })}
+                    </Button>
+                  </div>
                 )}
               </div>
             )}
-          </div>
-        </CardBody>
-      </Card>
+          </section>
 
-      {/* Results Workbench */}
-      {!scanResult ? (
-        <Card>
-          <CardBody>
-            <EmptyState
-              illustration={<MusicPurifierEmblem />}
-              title={t('purifier.emptyHintTitle')}
-              description={t('purifier.emptyHintDesc')}
-            />
-          </CardBody>
-        </Card>
-      ) : (
-        <Card>
-          <CardBody className="space-y-4">
-            {/* Filter bar & Action toolbar */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <SegmentedControl<VerdictFilter>
-                value={verdictFilter}
-                onChange={setVerdictFilter}
-                options={[
-                  { value: 'all', label: t('purifier.filterAll', { count: scanResult.total }) },
-                  {
-                    value: 'MUSIC',
-                    label: t('purifier.filterMusic', { count: scanResult.musicCount }),
-                  },
-                  {
-                    value: 'NON_MUSIC',
-                    label: t('purifier.filterNonMusic', { count: scanResult.nonMusicCount }),
-                  },
-                  {
-                    value: 'UNCERTAIN',
-                    label: t('purifier.filterUncertain', { count: scanResult.uncertainCount }),
-                  },
-                ]}
-              />
+          {/* 3. Clean Pure-White Timeline Filter, Search & Batch Footer Bar */}
+          <section className="rounded-2xl bg-white dark:bg-zinc-900 border border-stone-200/85 dark:border-zinc-800 shadow-[0_1px_4px_rgba(20,20,19,0.03)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Crisp Segmented Verdict Filter */}
+              <div className="inline-flex flex-wrap items-center gap-0.5 p-0.5 rounded-full bg-stone-100/90 dark:bg-zinc-950 border border-stone-200/75 dark:border-zinc-800">
+                {(
+                  [
+                    { value: 'all', label: t('purifier.filterAll', { count: scanResult.total }) },
+                    {
+                      value: 'MUSIC',
+                      label: t('purifier.filmFilterKeep', { count: scanResult.musicCount }),
+                    },
+                    {
+                      value: 'UNCERTAIN',
+                      label: t('purifier.filterUncertain', { count: scanResult.uncertainCount }),
+                    },
+                    {
+                      value: 'NON_MUSIC',
+                      label: t('purifier.filmFilterCut', { count: scanResult.nonMusicCount }),
+                    },
+                  ] as Array<{ value: VerdictFilter; label: string }>
+                ).map((tab) => {
+                  const active = verdictFilter === tab.value;
+                  return (
+                    <button
+                      key={tab.value}
+                      type="button"
+                      onClick={() => setVerdictFilter(tab.value)}
+                      className={cn(
+                        'h-7 px-2.5 rounded-full text-xs font-medium cursor-pointer transition-all tabular-nums',
+                        active
+                          ? 'bg-white dark:bg-zinc-800 text-[#141413] dark:text-zinc-100 shadow-2xs font-semibold'
+                          : 'text-stone-500 dark:text-zinc-400 hover:text-[#141413] dark:hover:text-zinc-200',
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
 
-              <div className="relative w-full lg:w-72">
+              {/* Compact Search Input */}
+              <div className="relative w-full sm:w-56">
                 <Search
-                  className="size-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  className="size-3.5 text-stone-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                   aria-hidden="true"
                 />
                 <Input
@@ -644,241 +1161,47 @@ export function MusicPurifierPanel({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t('purifier.searchPlaceholder')}
-                  className="pl-8"
+                  className="pl-8 pr-7 rounded-full"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label={t('library.clearSearch')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:text-zinc-500 dark:hover:text-zinc-300 cursor-pointer"
+                  >
+                    <X className="size-3" />
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Batch selection & Extract toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-zinc-900/70 border border-slate-200/80 dark:border-zinc-800">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-medium text-slate-700 dark:text-zinc-300 tabular-nums">
-                  {t('purifier.selectedSummary', {
-                    selected: selectedIds.size,
-                    total: scanResult.total,
-                  })}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() =>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="hidden lg:inline text-[11.5px] text-stone-400 dark:text-zinc-500">
+                {t('purifier.filmClickHint')}
+              </span>
+              {scanResult.uncertainCount > 0 && (
+                <button
+                  type="button"
+                  disabled={batchUpdating}
+                  onClick={() => {
                     setSelectedIds(
                       new Set(
                         scanResult.items
                           .filter((it) => it.classification.verdict === 'MUSIC')
                           .map((it) => it.track.trackId),
                       ),
-                    )
-                  }
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-stone-500 hover:text-[#141413] dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors cursor-pointer"
                 >
-                  {t('purifier.selectAllMusic', { count: scanResult.musicCount })}
-                </Button>
-                {selectedIds.size > 0 && (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setSelectedIds(new Set())}
-                  >
-                    {t('purifier.clearSelection')}
-                  </Button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {selectedIds.size > 0 && (
-                  <>
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      disabled={batchUpdating}
-                      onClick={() => handleBatchMark('MUSIC')}
-                    >
-                      <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                      {t('purifier.batchMarkMusic')}
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      disabled={batchUpdating}
-                      onClick={() => handleBatchMark('NON_MUSIC')}
-                    >
-                      <Ban className="size-3.5 text-rose-600 dark:text-rose-400" />
-                      {t('purifier.batchMarkNonMusic')}
-                    </Button>
-                  </>
-                )}
-                <Button
-                  variant="primary"
-                  size="xs"
-                  disabled={selectedIds.size === 0 || writableAccounts.length === 0}
-                  onClick={openExtractModal}
-                >
-                  <ListPlus className="size-3.5" aria-hidden="true" />
-                  {t('purifier.extractBtn', { count: selectedIds.size })}
-                </Button>
-              </div>
+                  <Check className="size-3" />
+                  <span>{t('purifier.selectAllMusic', { count: scanResult.musicCount })}</span>
+                </button>
+              )}
             </div>
-
-            {/* Items List */}
-            {filteredItems.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-500 dark:text-zinc-400">
-                {t('purifier.noFilteredItems')}
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-zinc-800/80 border border-slate-200/80 dark:border-zinc-800 rounded-xl overflow-hidden">
-                {filteredItems.map((item) => {
-                  const { track, classification } = item;
-                  const checked = selectedIds.has(track.trackId);
-                  const isSaving = savingOverrideKeys.has(classification.trackKey);
-                  const isMusic = classification.verdict === 'MUSIC';
-                  const isNonMusic = classification.verdict === 'NON_MUSIC';
-
-                  return (
-                    <div
-                      key={classification.trackKey}
-                      className={cn(
-                        'px-3.5 py-3 flex flex-col sm:flex-row sm:items-center gap-3 transition-colors',
-                        isNonMusic
-                          ? 'bg-rose-50/35 dark:bg-rose-950/10 hover:bg-rose-50/60 dark:hover:bg-rose-950/20'
-                          : 'bg-white dark:bg-zinc-900/40 hover:bg-slate-50/80 dark:hover:bg-zinc-800/40',
-                      )}
-                    >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            setSelectedIds((prev) => {
-                              const next = new Set(prev);
-                              if (e.target.checked) next.add(track.trackId);
-                              else next.delete(track.trackId);
-                              return next;
-                            });
-                          }}
-                          className="rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500 shrink-0"
-                        />
-
-                        {track.coverUrl ? (
-                          <img
-                            src={track.coverUrl}
-                            alt=""
-                            loading="lazy"
-                            referrerPolicy="no-referrer"
-                            className="size-11 rounded-lg object-cover bg-slate-100 dark:bg-zinc-800 shrink-0"
-                          />
-                        ) : (
-                          <div className="size-11 rounded-lg bg-slate-100 dark:bg-zinc-800 grid place-items-center text-slate-400 shrink-0">
-                            <Music2 className="size-4" />
-                          </div>
-                        )}
-
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            {track.externalUrl ? (
-                              <a
-                                href={track.externalUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className={cn(
-                                  'text-xs font-semibold hover:text-blue-600 dark:hover:text-blue-400 truncate max-w-full inline-flex items-center gap-1',
-                                  isNonMusic
-                                    ? 'text-slate-500 dark:text-zinc-400 line-through decoration-rose-400/70'
-                                    : 'text-slate-900 dark:text-zinc-100',
-                                )}
-                              >
-                                <span className="truncate">{track.title}</span>
-                                <ExternalLink className="size-3 shrink-0 opacity-60" />
-                              </a>
-                            ) : (
-                              <span
-                                className={cn(
-                                  'text-xs font-semibold truncate',
-                                  isNonMusic
-                                    ? 'text-slate-500 dark:text-zinc-400 line-through'
-                                    : 'text-slate-900 dark:text-zinc-100',
-                                )}
-                              >
-                                {track.title}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-500 dark:text-zinc-400">
-                            <span className="truncate max-w-[220px]">
-                              {track.channelName || track.artists.join(' / ')}
-                            </span>
-                            {track.durationMs != null && track.durationMs > 0 && (
-                              <span className="font-mono">{formatDuration(track.durationMs)}</span>
-                            )}
-                            <Pill
-                              tone={
-                                isMusic ? 'success' : isNonMusic ? 'error' : 'warning'
-                              }
-                            >
-                              {isMusic ? (
-                                <Check className="size-3 mr-0.5 inline" />
-                              ) : isNonMusic ? (
-                                <Ban className="size-3 mr-0.5 inline" />
-                              ) : (
-                                <HelpCircle className="size-3 mr-0.5 inline" />
-                              )}
-                              {isMusic
-                                ? t('purifier.verdictMusic')
-                                : isNonMusic
-                                  ? t('purifier.verdictNonMusic')
-                                  : t('purifier.verdictUncertain')}
-                            </Pill>
-                            <Pill tone="neutral">
-                              {t(getCategoryTranslationKey(classification.category))}
-                            </Pill>
-                            <Pill tone={classification.source === 'MANUAL' ? 'info' : 'neutral'}>
-                              {classification.source === 'MANUAL'
-                                ? t('purifier.sourceManual')
-                                : classification.source === 'AI'
-                                  ? t('purifier.sourceAi')
-                                  : t('purifier.sourceRule')}
-                            </Pill>
-                          </div>
-
-                          {classification.reason && (
-                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-                              {classification.reason}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
-                        {!isMusic && (
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            disabled={isSaving}
-                            onClick={() => handleToggleItemVerdict(item, 'MUSIC')}
-                          >
-                            <Music2 className="size-3 text-emerald-600 dark:text-emerald-400" />
-                            {t('purifier.markAsMusic')}
-                          </Button>
-                        )}
-                        {!isNonMusic && (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            disabled={isSaving}
-                            onClick={() => handleToggleItemVerdict(item, 'NON_MUSIC')}
-                          >
-                            <Ban className="size-3 text-rose-500" />
-                            {t('purifier.markAsNonMusic')}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </CardBody>
-        </Card>
+          </section>
+        </div>
       )}
 
       {/* Extract Standalone Playlist Modal */}
@@ -905,7 +1228,7 @@ export function MusicPurifierPanel({
                 !targetAccountId ||
                 (extractMode === 'create' ? !newPlaylistName.trim() : !targetPlaylistId)
               }
-              onClick={handleConfirmExtract}
+              onClick={() => void handleConfirmExtract()}
             >
               {extracting
                 ? t('purifier.extracting')
@@ -915,7 +1238,7 @@ export function MusicPurifierPanel({
         }
       >
         <div className="space-y-4">
-          <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+          <p className="text-xs text-stone-500 dark:text-zinc-400 leading-relaxed">
             {t('purifier.extractModalDesc', { count: selectedIds.size })}
           </p>
 
@@ -931,10 +1254,10 @@ export function MusicPurifierPanel({
           {targetAccount && (
             <div
               className={cn(
-                'px-3 py-2 rounded-lg text-[11px] leading-relaxed border',
+                'px-3.5 py-2.5 rounded-xl text-[11.5px] leading-relaxed border',
                 isSamePlatformExtract
-                  ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-blue-50/70 dark:bg-blue-950/20 border-blue-200/80 dark:border-blue-900/50 text-blue-700 dark:text-blue-300',
+                  ? 'bg-[#26664c]/[0.06] dark:bg-emerald-950/25 border-[#26664c]/20 dark:border-emerald-900/50 text-[#26664c] dark:text-emerald-300'
+                  : 'bg-stone-50 dark:bg-zinc-900/60 border-stone-200/80 dark:border-zinc-700/60 text-[#b33d18] dark:text-[#f09a75]',
               )}
             >
               {isSamePlatformExtract

@@ -46,8 +46,27 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
   const isMultiUser = Boolean(authStatus?.multiUserEnabled);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
+    let timeoutId = 0;
+    const scheduleNextMinute = () => {
+      const delay = Math.max(1000, 60_000 - (Date.now() % 60_000) + 50);
+      timeoutId = window.setTimeout(() => {
+        if (!document.hidden) {
+          setNow(new Date());
+        }
+        scheduleNextMinute();
+      }, delay);
+    };
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        setNow(new Date());
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    scheduleNextMinute();
+    return () => {
+      window.clearTimeout(timeoutId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
 
   const { time, date } = formatClock(now, locale);
@@ -93,10 +112,31 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
           }}
         />
 
-        {/* Animated Soft Cobalt & Sky Ambient Light Ribbons */}
-        <div className="animate-lockscreen-a absolute -top-[18%] left-[12%] h-[520px] w-[520px] rounded-full bg-blue-500/20 dark:bg-blue-600/24 blur-[110px]" />
-        <div className="animate-lockscreen-b absolute -bottom-[20%] right-[10%] h-[540px] w-[540px] rounded-full bg-sky-400/22 dark:bg-cyan-500/18 blur-[120px]" />
-        <div className="animate-lockscreen-c absolute top-[38%] left-1/2 -translate-x-1/2 h-[360px] w-[580px] rounded-full bg-blue-400/15 dark:bg-blue-500/14 blur-[100px]" />
+        {/* Animated Soft Warm Ambient Light Ribbons (pure radial-gradient, zero GPU Gaussian blur) */}
+        <div
+          className="animate-lockscreen-a absolute -top-[24%] left-[4%] h-[760px] w-[760px] rounded-full will-change-transform"
+          style={{
+            background: isDark
+              ? 'radial-gradient(circle, rgba(216,90,43,0.22) 0%, rgba(216,90,43,0.08) 42%, transparent 72%)'
+              : 'radial-gradient(circle, rgba(216,90,43,0.18) 0%, rgba(216,90,43,0.06) 42%, transparent 72%)',
+          }}
+        />
+        <div
+          className="animate-lockscreen-b absolute -bottom-[26%] right-[4%] h-[780px] w-[780px] rounded-full will-change-transform"
+          style={{
+            background: isDark
+              ? 'radial-gradient(circle, rgba(245,158,11,0.12) 0%, rgba(245,158,11,0.04) 44%, transparent 72%)'
+              : 'radial-gradient(circle, rgba(252,211,77,0.20) 0%, rgba(252,211,77,0.07) 44%, transparent 72%)',
+          }}
+        />
+        <div
+          className="animate-lockscreen-c absolute top-[28%] left-1/2 -translate-x-1/2 h-[580px] w-[820px] rounded-full will-change-transform"
+          style={{
+            background: isDark
+              ? 'radial-gradient(ellipse at center, rgba(226,109,63,0.14) 0%, rgba(226,109,63,0.04) 45%, transparent 72%)'
+              : 'radial-gradient(ellipse at center, rgba(216,90,43,0.14) 0%, rgba(216,90,43,0.04) 45%, transparent 72%)',
+          }}
+        />
 
         {/* 2-Layer Balanced Calm Water Swell (crisp subtle contour + serene continuous flow) */}
         <div className="absolute inset-x-0 bottom-0 h-[52vh] min-h-[300px] max-h-[540px] overflow-hidden">
@@ -104,7 +144,7 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
           <svg
             viewBox="0 0 2880 420"
             preserveAspectRatio="none"
-            className="animate-water-slow absolute bottom-0 left-0 h-full w-[200%] blur-[0.75px] will-change-transform"
+            className="animate-water-slow absolute bottom-0 left-0 h-full w-[200%] will-change-transform"
           >
             <defs>
               <linearGradient id="ts-water-1" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -129,7 +169,7 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
           <svg
             viewBox="0 0 2880 420"
             preserveAspectRatio="none"
-            className="animate-water-mid absolute bottom-0 left-0 h-[82%] w-[200%] blur-[0.5px] will-change-transform"
+            className="animate-water-mid absolute bottom-0 left-0 h-[82%] w-[200%] will-change-transform"
           >
             <defs>
               <linearGradient id="ts-water-2" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -159,7 +199,7 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
           onClick={toggleLocale}
           aria-label={t('common.switchLanguageAria')}
           title={t('common.switchLanguageAria')}
-          className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-zinc-200 bg-white/65 dark:bg-zinc-900/65 hover:bg-white/90 dark:hover:bg-zinc-800/80 backdrop-blur-md border border-slate-200/80 dark:border-zinc-800 shadow-2xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+          className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-zinc-200 bg-white/65 dark:bg-zinc-900/65 hover:bg-white/90 dark:hover:bg-zinc-800/80 backdrop-blur-md border border-slate-200/80 dark:border-zinc-800 shadow-2xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d85a2b]/40"
         >
           <Languages className="size-3.5 text-slate-500 dark:text-zinc-400" aria-hidden="true" />
           <span>{t('common.langBadge')}</span>
@@ -201,14 +241,14 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
           </div>
 
           {/* Frosted Glass Unlock Card (same rounded-2xl / border grammar as Tunesync Cards) */}
-          <div className="w-full rounded-2xl bg-white/72 dark:bg-zinc-900/72 backdrop-blur-2xl border border-white/80 dark:border-zinc-800/90 ring-1 ring-slate-900/[0.04] dark:ring-white/[0.04] shadow-[0_24px_60px_-20px_rgba(15,23,42,0.14)] dark:shadow-[0_28px_70px_-16px_rgba(0,0,0,0.65)] p-6 space-y-5">
+          <div className="w-full rounded-2xl bg-white/82 dark:bg-zinc-900/82 backdrop-blur-md border border-white/80 dark:border-zinc-800/90 ring-1 ring-slate-900/[0.04] dark:ring-white/[0.04] shadow-[0_24px_60px_-20px_rgba(15,23,42,0.14)] dark:shadow-[0_28px_70px_-16px_rgba(0,0,0,0.65)] p-6 space-y-5">
             {/* Native Squircle Brand Header (matches Sidebar logo treatment, zero circle wrapper) */}
             <div className="flex items-center gap-3.5">
               <img
                 src={tunesyncLogo}
                 alt="Tunesync"
                 className="size-11 shrink-0 object-contain drop-shadow-[0_6px_14px_rgba(37,99,235,0.28)] select-none"
-                draggable={false}
+                draggable={false} decoding="async"
               />
               <div className="min-w-0">
                 <h1 className="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-zinc-100 leading-tight">
@@ -222,7 +262,7 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
 
             <form onSubmit={handleSubmit} className="space-y-3.5">
               {isMultiUser && (
-                <div className="relative flex items-center overflow-hidden rounded-xl bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-700/80 shadow-2xs transition-all focus-within:border-blue-500/80 dark:focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-500/15">
+                <div className="relative flex items-center overflow-hidden rounded-xl bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-700/80 shadow-2xs transition-all focus-within:border-[#c84d20]/75 dark:focus-within:border-[#e26d3f]/75 focus-within:ring-2 focus-within:ring-[#d85a2b]/15">
                   <User className="size-3.5 text-slate-400 dark:text-zinc-500 ml-3.5 shrink-0" />
                   <input
                     id="login-username"
@@ -244,7 +284,7 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
               <div
                 key={shakeKey}
                 className={cn(
-                  'relative flex items-center overflow-hidden rounded-xl bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-700/80 shadow-2xs transition-all focus-within:border-blue-500/80 dark:focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-500/15',
+                  'relative flex items-center overflow-hidden rounded-xl bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-700/80 shadow-2xs transition-all focus-within:border-[#c84d20]/75 dark:focus-within:border-[#e26d3f]/75 focus-within:ring-2 focus-within:ring-[#d85a2b]/15',
                   shakeKey > 0 && error && 'animate-lockscreen-shake border-rose-400 dark:border-rose-500/80',
                 )}
               >
@@ -285,7 +325,7 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
                   className={cn(
                     'absolute right-1.5 size-7 rounded-lg grid place-items-center transition-all',
                     password && !submitting
-                      ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-2xs cursor-pointer'
+                      ? 'bg-stone-900 hover:bg-stone-800 text-white shadow-2xs cursor-pointer'
                       : 'bg-slate-100 dark:bg-zinc-800 text-slate-400 dark:text-zinc-500 cursor-not-allowed',
                   )}
                 >
@@ -313,7 +353,7 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
                     type="checkbox"
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
-                    className="size-3.5 rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                    className="size-3.5 rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                   />
                   <span>{t('login.keepSignedInFor')}</span>
                 </label>
@@ -345,7 +385,7 @@ export function LoginScreen({ theme, authStatus, versionStatus, onToggleTheme, o
           })()}
         </p>
         <p className="text-[10.5px] text-slate-400/90 dark:text-zinc-500 font-mono">
-          Tunesync v{versionStatus?.currentVersion ?? '1.0.0-beta.8'} · {t('version.sidebarCopyright')}
+          Tunesync v{versionStatus?.currentVersion ?? '1.0.0-beta.9'} · {t('version.sidebarCopyright')}
         </p>
       </footer>
     </div>

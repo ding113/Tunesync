@@ -26,10 +26,11 @@ import {
 } from '../core/auto-backup.js';
 import { exportBackupData, importBackupData } from '../core/backup.js';
 import {
-  decryptBackupPayload,
-  encryptBackupPayload,
+  decryptBackupPayloadAsync,
+  encryptBackupPayloadAsync,
   isEncryptedBackupEnvelope,
 } from '../core/backup-crypto.js';
+import { sameUrlOrigin } from '../core/ssrf-guard.js';
 import { listOllamaModels, testAiSettings } from '../core/classifier/llm.js';
 import { testMusicBrainzConnection } from '../core/classifier/musicbrainz.js';
 import { dispatchMissingTracksWebhook, dispatchNotification } from '../core/notifier.js';
@@ -110,21 +111,21 @@ export function registerSettingsRoutes(
       return testAiSettings({ mode: 'ollama', baseUrl, model });
     }
     if (testTarget === 'openai_compatible') {
+      const storedBaseUrl = stored.cloud?.baseUrl || stored.baseUrl || 'https://api.openai.com/v1';
       const baseUrl =
         parsed.data.cloud?.baseUrl?.trim() ||
         parsed.data.baseUrl?.trim() ||
-        stored.cloud?.baseUrl ||
-        'https://api.openai.com/v1';
+        storedBaseUrl;
       const model =
         parsed.data.cloud?.model?.trim() ||
         parsed.data.model?.trim() ||
         stored.cloud?.model ||
         'gpt-4o-mini';
+      const canReuseStoredKey = sameUrlOrigin(baseUrl, storedBaseUrl);
       const apiKey =
         parsed.data.cloud?.apiKey?.trim() ||
         parsed.data.apiKey?.trim() ||
-        stored.cloud?.apiKey ||
-        stored.apiKey;
+        (canReuseStoredKey ? stored.cloud?.apiKey || stored.apiKey : undefined);
       return testAiSettings({
         mode: 'openai_compatible',
         baseUrl,
@@ -132,13 +133,16 @@ export function registerSettingsRoutes(
         ...(apiKey ? { apiKey } : {}),
       });
     }
+    const storedBaseUrl = stored.cloud?.baseUrl || stored.baseUrl || 'https://api.openai.com/v1';
+    const targetBaseUrl =
+      parsed.data.cloud?.baseUrl?.trim() || parsed.data.baseUrl?.trim() || storedBaseUrl;
+    const canReuseStoredKey = sameUrlOrigin(targetBaseUrl, storedBaseUrl);
     const effective = {
       ...parsed.data,
       apiKey:
         parsed.data.apiKey?.trim() ||
         parsed.data.cloud?.apiKey?.trim() ||
-        stored.cloud?.apiKey ||
-        stored.apiKey,
+        (canReuseStoredKey ? stored.cloud?.apiKey || stored.apiKey : undefined),
     };
     return testAiSettings(effective);
   });
@@ -434,7 +438,7 @@ export function registerSettingsRoutes(
 
     if (parsed.data.passphrase !== undefined && parsed.data.passphrase.length > 0) {
       try {
-        return encryptBackupPayload(backup, parsed.data.passphrase);
+        return await encryptBackupPayloadAsync(backup, parsed.data.passphrase);
       } catch (err) {
         return reply.code(400).send({
           error: err instanceof Error ? err.message : String(err),
@@ -458,7 +462,10 @@ export function registerSettingsRoutes(
         });
       }
       try {
-        const payload = decryptBackupPayload(parsed.data.encryptedBackup, parsed.data.passphrase);
+        const payload = await decryptBackupPayloadAsync(
+          parsed.data.encryptedBackup,
+          parsed.data.passphrase,
+        );
         return { payload };
       } catch (err) {
         return reply.code(400).send({
@@ -482,7 +489,7 @@ export function registerSettingsRoutes(
       try {
         const backupPayload =
           'encryptedBackup' in parsed.data
-            ? decryptBackupPayload(parsed.data.encryptedBackup, parsed.data.passphrase)
+            ? await decryptBackupPayloadAsync(parsed.data.encryptedBackup, parsed.data.passphrase)
             : parsed.data.backup;
         const result = importBackupData(ctx, syncService, scheduler, {
           mode: parsed.data.mode,
@@ -500,10 +507,11 @@ export function registerSettingsRoutes(
   app.get('/api/backup/local/:fileName', async (req, reply) => {
     const { fileName } = req.params as { fileName: string };
     try {
-      const file = autoBackupService.readLocalBackupFile(fileName);
+      const file = await autoBackupService.createLocalBackupReadStreamAsync(fileName);
       reply.header('Content-Disposition', `attachment; filename="${file.fileName}"`);
       reply.header('Content-Type', 'application/json; charset=utf-8');
-      return reply.send(file.rawText);
+      reply.header('Content-Length', String(file.sizeBytes));
+      return reply.send(file.stream);
     } catch (err) {
       const code = err instanceof LocalBackupFileError ? err.statusCode : 400;
       return reply.code(code).send({
@@ -515,7 +523,7 @@ export function registerSettingsRoutes(
   app.delete('/api/backup/local/:fileName', async (req, reply) => {
     const { fileName } = req.params as { fileName: string };
     try {
-      const localFiles = autoBackupService.deleteLocalBackupFile(fileName);
+      const localFiles = await autoBackupService.deleteLocalBackupFileAsync(fileName);
       return { localFiles };
     } catch (err) {
       const code = err instanceof LocalBackupFileError ? err.statusCode : 400;
@@ -536,7 +544,7 @@ export function registerSettingsRoutes(
     }
 
     try {
-      const file = autoBackupService.readLocalBackupFile(fileName);
+      const file = await autoBackupService.readLocalBackupFileAsync(fileName);
       let rawJson: unknown;
       try {
         rawJson = JSON.parse(file.rawText);
@@ -550,7 +558,7 @@ export function registerSettingsRoutes(
         if (!passphrase || passphrase.length === 0) {
           return reply.code(400).send({ error: '该本地备份已加密，请输入解密口令后再恢复' });
         }
-        backupPayload = decryptBackupPayload(rawJson, passphrase);
+        backupPayload = await decryptBackupPayloadAsync(rawJson, passphrase);
       } else {
         const plainParsed = TunesyncBackupPayloadSchema.safeParse(rawJson);
         if (!plainParsed.success) {

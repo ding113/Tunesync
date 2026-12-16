@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -81,9 +83,21 @@ import {
   VideoMatchOptionsPanel,
 } from '../components/VideoMatchOptionsPanel';
 import { VideoEmbedPlayer, type VideoEmbedTarget } from '../components/VideoEmbedPlayer';
-import { VideoChaptersExtractorPanel } from '../components/VideoChaptersExtractorPanel';
-import { LocalMusicFolderPanel } from '../components/LocalMusicFolderPanel';
-import { MusicInboxPanel } from '../components/MusicInboxPanel';
+import type { LocalMusicFolderPanelHandle } from '../components/LocalMusicFolderPanel';
+
+const VideoChaptersExtractorPanel = lazy(() =>
+  import('../components/VideoChaptersExtractorPanel').then((m) => ({
+    default: m.VideoChaptersExtractorPanel,
+  })),
+);
+const LocalMusicFolderPanel = lazy(() =>
+  import('../components/LocalMusicFolderPanel').then((m) => ({
+    default: m.LocalMusicFolderPanel,
+  })),
+);
+const MusicInboxPanel = lazy(() =>
+  import('../components/MusicInboxPanel').then((m) => ({ default: m.MusicInboxPanel })),
+);
 import {
   AlertBanner,
   Button,
@@ -95,7 +109,8 @@ import {
   FormField,
   Input,
   Modal,
-  PageHeader,
+  PageSuspenseFallback,
+  PageTabs,
   Pill,
   SegmentedControl,
   Select,
@@ -252,32 +267,67 @@ const MATCH_STATUS_META: Record<
 
 const EXPORT_FORMAT_CARDS: Array<{
   value: TransferExportFormat;
+  slotCode: string;
+  slotType: string;
+  formatLabel: string;
+  shortTitleKey: TranslationKey;
+  appsKey: TranslationKey;
   titleKey: TranslationKey;
   descKey: TranslationKey;
+  headerBg: string;
+  sampleCode: string;
   icon: typeof ListMusic;
 }> = [
   {
     value: 'm3u8',
+    slotCode: 'FORMAT 01',
+    slotType: 'PLAYLIST',
+    formatLabel: 'M3U8',
+    shortTitleKey: 'transfer.exportCard.m3u8.short',
+    appsKey: 'transfer.exportCard.m3u8.apps',
     titleKey: 'transfer.exportCard.m3u8.title',
     descKey: 'transfer.exportCard.m3u8.desc',
+    headerBg: 'bg-[#C85A32]',
+    sampleCode: '#EXTM3U / #EXTINF:269, Artist - Track...',
     icon: ListMusic,
   },
   {
     value: 'xml',
+    slotCode: 'FORMAT 02',
+    slotType: 'DATA XML',
+    formatLabel: 'XML',
+    shortTitleKey: 'transfer.exportCard.xml.short',
+    appsKey: 'transfer.exportCard.xml.apps',
     titleKey: 'transfer.exportCard.xml.title',
     descKey: 'transfer.exportCard.xml.desc',
+    headerBg: 'bg-[#1F2126]',
+    sampleCode: '<plist version="1.0"><dict><key>Tracks</key>',
     icon: FileCode2,
   },
   {
     value: 'csv',
+    slotCode: 'FORMAT 03',
+    slotType: 'SPREADSHEET',
+    formatLabel: 'CSV',
+    shortTitleKey: 'transfer.exportCard.csv.short',
+    appsKey: 'transfer.exportCard.csv.apps',
     titleKey: 'transfer.exportCard.csv.title',
     descKey: 'transfer.exportCard.csv.desc',
+    headerBg: 'bg-[#4A627A]',
+    sampleCode: 'Title, Artist, Album, ISRC, Duration...',
     icon: FileSpreadsheet,
   },
   {
     value: 'txt',
+    slotCode: 'FORMAT 04',
+    slotType: 'PLAIN TEXT',
+    formatLabel: 'TXT',
+    shortTitleKey: 'transfer.exportCard.txt.short',
+    appsKey: 'transfer.exportCard.txt.apps',
     titleKey: 'transfer.exportCard.txt.title',
     descKey: 'transfer.exportCard.txt.desc',
+    headerBg: 'bg-[#76716A]',
+    sampleCode: 'Artist - Track 01 / Artist - Track 02...',
     icon: FileText,
   },
 ];
@@ -310,6 +360,47 @@ function triggerFileDownload(result: TransferExportResultDto): void {
   a.click();
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function ExportPlaylistThumb({
+  src,
+  alt,
+  platform,
+}: {
+  src?: string | null;
+  alt: string;
+  platform?: Platform | null;
+}) {
+  const [failed, setFailed] = useState(false);
+  const normalizedSrc = useMemo(() => {
+    const trimmed = src?.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith('//')) return `https:${trimmed}`;
+    return trimmed.replace(/^http:\/\//i, 'https://');
+  }, [src]);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [normalizedSrc]);
+
+  return (
+    <div className="size-9 rounded-lg overflow-hidden bg-[#F3F2EE] dark:bg-zinc-800 border border-[#E4E1D9] dark:border-zinc-700 grid place-items-center shrink-0 shadow-2xs select-none">
+      {normalizedSrc && !failed ? (
+        <img
+          src={normalizedSrc}
+          alt={alt}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="size-full object-cover" decoding="async"
+        />
+      ) : platform ? (
+        <PlatformLogo platform={platform} className="size-4 opacity-85" />
+      ) : (
+        <ListMusic className="size-4 text-stone-400 dark:text-zinc-500" aria-hidden="true" />
+      )}
+    </div>
+  );
 }
 
 function getInitialCandidateIndex(item: TransferMatchItemDto): number {
@@ -370,9 +461,11 @@ export function PlaylistTransferPage({
   const [fileContent, setFileContent] = useState('');
   const [fileFormat, setFileFormat] = useState<TransferFileFormat>('auto');
   const [importTextOrder, setImportTextOrder] = useState<TransferTextOrder>('title_artist');
-  const [textAreaExpanded, setTextAreaExpanded] = useState(true);
+  const [fileInputSubMode, setFileInputSubMode] = useState<'upload' | 'paste'>('upload');
   const [draggingFile, setDraggingFile] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const localFoldersRef = useRef<LocalMusicFolderPanelHandle | null>(null);
+  const [localFoldersLoading, setLocalFoldersLoading] = useState(false);
 
   const [shareLinkInput, setShareLinkInput] = useState('');
 
@@ -393,6 +486,12 @@ export function PlaylistTransferPage({
   const [parseError, setParseError] = useState<string | null>(null);
   const [parseResult, setParseResult] = useState<TransferParseResultDto | null>(null);
   const [selectedParsedIndices, setSelectedParsedIndices] = useState<number[]>([]);
+  const [parsedRenderLimit, setParsedRenderLimit] = useState(120);
+  const [matchRenderLimit, setMatchRenderLimit] = useState(100);
+
+  useEffect(() => {
+    setParsedRenderLimit(120);
+  }, [parseResult]);
 
   // Target platform configuration
   const writableAccounts = useMemo(
@@ -418,6 +517,10 @@ export function PlaylistTransferPage({
   const [matchError, setMatchError] = useState<string | null>(null);
   const [matchResult, setMatchResult] = useState<TransferMatchResultDto | null>(null);
   const [matchFilter, setMatchFilter] = useState<MatchFilter>('ALL');
+
+  useEffect(() => {
+    setMatchRenderLimit(100);
+  }, [matchResult, matchFilter]);
   const [checkedMatchRows, setCheckedMatchRows] = useState<Record<number, boolean>>({});
   const [chosenCandidateIdx, setChosenCandidateIdx] = useState<Record<number, number>>({});
   const [committing, setCommitting] = useState(false);
@@ -441,8 +544,7 @@ export function PlaylistTransferPage({
   const [exportFormat, setExportFormat] = useState<TransferExportFormat>('m3u8');
   const [exportTextOrder, setExportTextOrder] = useState<TransferTextOrder>('title_artist');
   const [exportCleanVideoTitles, setExportCleanVideoTitles] = useState(true);
-  const [exportingDownload, setExportingDownload] = useState(false);
-  const [exportingPreview, setExportingPreview] = useState(false);
+  const [exportActionKey, setExportActionKey] = useState<string | null>(null);
   const [exportPreview, setExportPreview] = useState<TransferExportResultDto | null>(null);
 
   const targetPlaylistsSeqRef = useRef(0);
@@ -479,9 +581,13 @@ export function PlaylistTransferPage({
     }
   }, []);
 
+  const discogsLoadedRef = useRef(false);
   useEffect(() => {
+    if (activeTab !== 'import' || importSubView !== 'batch' || importMode !== 'discogs') return;
+    if (discogsLoadedRef.current) return;
+    discogsLoadedRef.current = true;
     void loadDiscogsSettings();
-  }, [loadDiscogsSettings]);
+  }, [activeTab, importSubView, importMode, loadDiscogsSettings]);
 
   const togglePreviewAudio = useCallback(
     (previewUrl: string) => {
@@ -582,6 +688,7 @@ export function PlaylistTransferPage({
   );
 
   useEffect(() => {
+    if (activeTab !== 'import' || importSubView !== 'batch') return;
     if (!targetAccountId) {
       targetPlaylistsSeqRef.current += 1;
       setTargetPlaylists([]);
@@ -590,7 +697,7 @@ export function PlaylistTransferPage({
       return;
     }
     void loadTargetPlaylists(targetAccountId);
-  }, [targetAccountId, loadTargetPlaylists]);
+  }, [activeTab, importSubView, targetAccountId, loadTargetPlaylists]);
 
   // Load export playlists for Export tab
   const loadExportPlaylists = useCallback(
@@ -743,7 +850,7 @@ export function PlaylistTransferPage({
       setFileSize(file.size);
       setFileContent(text);
       setParseError(null);
-      setTextAreaExpanded(false);
+      setFileInputSubMode('upload');
     } catch (err) {
       onNotify(
         err instanceof Error ? err.message : t('transfer.failedToReadLocal'),
@@ -1308,7 +1415,8 @@ export function PlaylistTransferPage({
     }
   };
 
-  const buildExportRequest = () => {
+  const buildExportRequest = (formatOverride?: TransferExportFormat) => {
+    const activeFormat = formatOverride ?? exportFormat;
     if (exportSourceMode === 'account') {
       const trimmedPlaylistId = exportPlaylistId.trim();
       if (!exportAccountId || !trimmedPlaylistId) {
@@ -1323,8 +1431,8 @@ export function PlaylistTransferPage({
       const pl = exportPlaylists.find((p) => p.id === trimmedPlaylistId);
       const exportAcc = accounts.find((a) => a.id === exportAccountId);
       return {
-        format: exportFormat,
-        textOrder: exportFormat === 'txt' ? exportTextOrder : undefined,
+        format: activeFormat,
+        textOrder: activeFormat === 'txt' ? exportTextOrder : undefined,
         accountId: exportAccountId,
         playlistId: trimmedPlaylistId,
         playlistName: pl?.name,
@@ -1345,21 +1453,23 @@ export function PlaylistTransferPage({
       return null;
     }
     return {
-      format: exportFormat,
-      textOrder: exportFormat === 'txt' ? exportTextOrder : undefined,
+      format: activeFormat,
+      textOrder: activeFormat === 'txt' ? exportTextOrder : undefined,
       playlistName: parsed.playlistName,
       tracks: parsed.tracks,
     };
   };
 
-  const handleExportAction = async (mode: 'download' | 'preview') => {
-    const req = buildExportRequest();
+  const handleExportAction = async (
+    mode: 'download' | 'preview' | 'copy',
+    formatOverride?: TransferExportFormat,
+  ) => {
+    const activeFormat = formatOverride ?? exportFormat;
+    setExportFormat(activeFormat);
+    const req = buildExportRequest(activeFormat);
     if (!req) return;
-    if (mode === 'download') {
-      setExportingDownload(true);
-    } else {
-      setExportingPreview(true);
-    }
+    const actionKey = `${mode}:${activeFormat}`;
+    setExportActionKey(actionKey);
     try {
       const res = await api.exportTransferPlaylist(req);
       setExportPreview(res);
@@ -1368,6 +1478,15 @@ export function PlaylistTransferPage({
         onNotify(
           t('transfer.generatedAndDownloadedTracks', { resFileName: res.fileName, resTrackCount: res.trackCount }),
         );
+      } else if (mode === 'copy') {
+        try {
+          await navigator.clipboard.writeText(res.content);
+          onNotify(
+            t('transfer.copiedAllExportedContent', { exportPreviewTrackCount: res.trackCount }),
+          );
+        } catch {
+          onNotify(t('transfer.failedToWriteTo'), true);
+        }
       } else {
         onNotify(
           t('transfer.generatedExportPreviewTracks', { resTrackCount: res.trackCount }),
@@ -1376,11 +1495,7 @@ export function PlaylistTransferPage({
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
     } finally {
-      if (mode === 'download') {
-        setExportingDownload(false);
-      } else {
-        setExportingPreview(false);
-      }
+      setExportActionKey(null);
     }
   };
 
@@ -1421,107 +1536,67 @@ export function PlaylistTransferPage({
   }, [fileContent]);
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title={t('transfer.playlistImportExport')}
-        description={t('transfer.importM3u8CsvPlain')}
+    <div className="space-y-5">
+      {/* Unified Single-Row 4-Tab Switcher using shared PageTabs */}
+      <PageTabs<'inbox' | 'batch' | 'export' | 'local_folders'>
+        ariaLabel={t('transfer.playlistImportAndExport')}
+        value={activeTab === 'import' ? importSubView : activeTab}
+        onChange={(next) => {
+          if (next === 'inbox' || next === 'batch') {
+            setActiveTab('import');
+            setImportSubView(next);
+          } else {
+            stopPreviewAudio();
+            setActiveTab(next);
+          }
+        }}
+        options={[
+          { value: 'inbox', label: t('inbox.modeInboxTitle'), icon: Inbox },
+          {
+            value: 'batch',
+            label: t('inbox.modeBatchTitle'),
+            icon: Upload,
+            badge: parseResult ? parseResult.tracks.length : undefined,
+          },
+          { value: 'export', label: t('transfer.exportPlaylist'), icon: Download },
+          { value: 'local_folders', label: t('transfer.tabLocalFolders'), icon: HardDrive },
+        ]}
+        right={
+          activeTab === 'local_folders' ? (
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={localFoldersLoading}
+                onClick={() => localFoldersRef.current?.refresh()}
+              >
+                <RefreshCw className={cn('size-3.5', localFoldersLoading && 'animate-spin')} />
+                {t('common.refresh')}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => localFoldersRef.current?.openAddModal()}
+              >
+                <Plus className="size-3.5" />
+                {t('localFolders.addBtn')}
+              </Button>
+            </div>
+          ) : undefined
+        }
       />
 
-      {/* Top 2-Tab Switcher (matching SettingsPage & DeadTracksPage tab style) */}
-      <div>
-        <div
-          role="tablist"
-          aria-label={t('transfer.playlistImportAndExport')}
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 w-full sm:w-auto"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'import'}
-            onClick={() => setActiveTab('import')}
-            className={cn(
-              'flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-[13px] font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
-              activeTab === 'import'
-                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs ring-1 ring-slate-200/80 dark:ring-zinc-700'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200 hover:bg-white/60 dark:hover:bg-zinc-800/50',
-            )}
-          >
-            <Upload
-              className={cn(
-                'size-4 shrink-0',
-                activeTab === 'import'
-                  ? 'text-blue-600 dark:text-blue-400'
-                  : 'text-slate-400 dark:text-zinc-500',
-              )}
-            />
-            <span>{t('inbox.tabCaptureImport')}</span>
-            {parseResult && importSubView === 'batch' && (
-              <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded-full leading-none bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300">
-                {parseResult.tracks.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'export'}
-            onClick={() => {
-              stopPreviewAudio();
-              setActiveTab('export');
-            }}
-            className={cn(
-              'flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-[13px] font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
-              activeTab === 'export'
-                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs ring-1 ring-slate-200/80 dark:ring-zinc-700'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200 hover:bg-white/60 dark:hover:bg-zinc-800/50',
-            )}
-          >
-            <Download
-              className={cn(
-                'size-4 shrink-0',
-                activeTab === 'export'
-                  ? 'text-blue-600 dark:text-blue-400'
-                  : 'text-slate-400 dark:text-zinc-500',
-              )}
-            />
-            <span>{t('transfer.exportPlaylist')}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'local_folders'}
-            onClick={() => {
-              stopPreviewAudio();
-              setActiveTab('local_folders');
-            }}
-            className={cn(
-              'flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-[13px] font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
-              activeTab === 'local_folders'
-                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs ring-1 ring-slate-200/80 dark:ring-zinc-700'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200 hover:bg-white/60 dark:hover:bg-zinc-800/50',
-            )}
-          >
-            <HardDrive
-              className={cn(
-                'size-4 shrink-0',
-                activeTab === 'local_folders'
-                  ? 'text-blue-600 dark:text-blue-400'
-                  : 'text-slate-400 dark:text-zinc-500',
-              )}
-            />
-            <span>{t('transfer.tabLocalFolders')}</span>
-          </button>
-        </div>
-      </div>
-
       {activeTab === 'local_folders' && (
-        <LocalMusicFolderPanel
-          accounts={accounts}
-          onNotify={onNotify}
-          onImportFolderTracks={handleImportLocalFolderTracks}
-        />
+        <Suspense fallback={<PageSuspenseFallback compact />}>
+          <LocalMusicFolderPanel
+            ref={localFoldersRef}
+            accounts={accounts}
+            onNotify={onNotify}
+            onImportFolderTracks={handleImportLocalFolderTracks}
+            hideInlineActions
+            onLoadingChange={setLocalFoldersLoading}
+          />
+        </Suspense>
       )}
 
       {/* ====================================================================
@@ -1529,292 +1604,385 @@ export function PlaylistTransferPage({
          ==================================================================== */}
       {activeTab === 'import' && (
         <div className="space-y-5">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <SegmentedControl<'inbox' | 'batch'>
-              value={importSubView}
-              onChange={setImportSubView}
-              options={[
-                { value: 'inbox', label: t('inbox.modeInboxTitle') },
-                { value: 'batch', label: t('inbox.modeBatchTitle') },
-              ]}
-            />
-          </div>
-
           {importSubView === 'inbox' ? (
-            <MusicInboxPanel
-              accounts={accounts}
-              onNotify={onNotify}
-              onImmediateImport={(raw) => void handleImmediateImportFromInbox(raw)}
-              onCountsChange={onInboxCountsChange}
-              refreshNonce={inboxRefreshNonce}
-            />
+            <Suspense fallback={<PageSuspenseFallback compact />}>
+              <MusicInboxPanel
+                accounts={accounts}
+                onNotify={onNotify}
+                onImmediateImport={(raw) => void handleImmediateImportFromInbox(raw)}
+                onCountsChange={onInboxCountsChange}
+                refreshNonce={inboxRefreshNonce}
+              />
+            </Suspense>
           ) : (
-        <div className="space-y-6">
-          {/* Step 1: Select Import Source */}
-          <Card>
-            <CardHeader
-              title={t('transfer.step1ChooseImport')}
-              description={t('transfer.uploadALocalPlaylist')}
-              icon={<FileUp className="size-4" />}
-            />
-            <CardBody className="space-y-5">
-              {/* Sub-mode cards */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {(
-                  [
-                    {
-                      value: 'file' as ImportSourceMode,
-                      title: t('transfer.uploadPlaylistFile'),
-                      desc: t('transfer.supportsM3u8CsvTxt'),
-                      icon: <FileText className="size-3.5" />,
-                    },
-                    {
-                      value: 'link' as ImportSourceMode,
-                      title: t('transfer.pastePublicShareLink'),
-                      desc: t('transfer.supportsPublicShareLinks'),
-                      icon: <Link2 className="size-3.5" />,
-                    },
-                    {
-                      value: 'discogs' as ImportSourceMode,
-                      title: t('transfer.discogsVinylCdLibrary'),
-                      desc: t('transfer.importVinylCdCollections'),
-                      icon: (
-                        <img
-                          src={discogsPng}
-                          alt="Discogs"
-                          draggable={false}
-                          className="size-4 rounded-[20%] object-cover select-none"
+        <div className="space-y-6 animate-ts-panel">
+          {/* Scheme 2C: Neutral Ceramic-White Physical Media Intake Tray */}
+          <div className="rounded-2xl bg-zinc-100/75 dark:bg-zinc-900/80 border border-zinc-200/90 dark:border-zinc-800 p-3 sm:p-4 space-y-3.5">
+            {/* 3 Sculpted Physical Intake Bays */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {(
+                [
+                  {
+                    value: 'file' as ImportSourceMode,
+                    title: t('transfer.intakeBay.fileTitle'),
+                    sub: t('transfer.intakeBay.fileSub'),
+                    glyph: (
+                      <svg viewBox="0 0 56 42" fill="none" className="w-12 h-9" aria-hidden="true">
+                        <path
+                          d="M17 6h15l7 7v11H17V6Z"
+                          className="fill-white dark:fill-zinc-900 stroke-zinc-700 dark:stroke-zinc-300"
+                          strokeWidth="1.6"
+                          strokeLinejoin="round"
                         />
-                      ),
-                    },
-                  ] as const
-                ).map((opt) => {
-                  const active = importMode === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        setImportMode(opt.value);
-                        setParseError(null);
-                        if (opt.value !== 'link') {
-                          setActiveVideoChapterUrl(null);
-                        }
-                      }}
-                      className={cn(
-                        'p-3.5 rounded-xl border text-left flex flex-col gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
-                        active
-                          ? 'border-blue-500 dark:border-blue-400 bg-blue-50/50 dark:bg-blue-950/30 ring-1 ring-blue-500/25'
-                          : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-slate-300 dark:hover:border-zinc-700',
-                      )}
-                    >
-                      <div className="flex items-center justify-between gap-2 w-full">
-                        <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-zinc-100">
-                          <span
-                            className={cn(
-                              'size-7 rounded-lg inline-grid place-items-center shrink-0',
-                              active
-                                ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400'
-                                : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400',
-                            )}
-                          >
-                            {opt.icon}
-                          </span>
-                          {opt.title}
-                        </span>
-                        <span
-                          className={cn(
-                            'size-4 rounded-full border inline-grid place-items-center shrink-0',
-                            active
-                              ? 'border-blue-600 dark:border-blue-500 bg-blue-600 dark:bg-blue-500 text-white'
-                              : 'border-slate-300 dark:border-zinc-600 bg-white dark:bg-zinc-900',
-                          )}
-                          aria-hidden="true"
-                        >
-                          {active && <Check className="size-2.5" />}
-                        </span>
-                      </div>
-                      <p className="text-[11.5px] leading-relaxed text-slate-500 dark:text-zinc-400">
-                        {opt.desc}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* File / Text Mode */}
-              {importMode === 'file' && (
-                <div className="space-y-4">
-                  {/* Drag-and-drop zone */}
-                  <div
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDraggingFile(true);
-                    }}
-                    onDragLeave={() => setDraggingFile(false)}
-                    onDrop={handleDrop}
-                    onClick={() => fileInputRef.current?.click()}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        fileInputRef.current?.click();
+                        <path
+                          d="M32 6v7h7"
+                          className="stroke-zinc-700 dark:stroke-zinc-300"
+                          strokeWidth="1.6"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d="M8 22l4-5h32l4 5v12a2.5 2.5 0 0 1-2.5 2.5h-35A2.5 2.5 0 0 1 8 34V22Z"
+                          className="fill-zinc-200/85 dark:fill-zinc-800 stroke-zinc-700 dark:stroke-zinc-300"
+                          strokeWidth="1.6"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d="M8 22h12l2.5 3.5h11L36 22h12"
+                          className="stroke-zinc-700 dark:stroke-zinc-300"
+                          strokeWidth="1.6"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    ),
+                  },
+                  {
+                    value: 'link' as ImportSourceMode,
+                    title: t('transfer.intakeBay.linkTitle'),
+                    sub: t('transfer.intakeBay.linkSub'),
+                    glyph: (
+                      <svg viewBox="0 0 56 42" fill="none" className="w-12 h-9" aria-hidden="true">
+                        {/* Clean Browser/Share Link Card */}
+                        <rect
+                          x="9"
+                          y="8"
+                          width="38"
+                          height="26"
+                          rx="4"
+                          className="fill-white dark:fill-zinc-900 stroke-zinc-700 dark:stroke-zinc-300"
+                          strokeWidth="1.6"
+                        />
+                        <path
+                          d="M9 15h38"
+                          className="stroke-zinc-300 dark:stroke-zinc-700"
+                          strokeWidth="1.2"
+                        />
+                        <circle cx="13.5" cy="11.5" r="1.1" className="fill-zinc-400 dark:fill-zinc-500" />
+                        <circle cx="17.5" cy="11.5" r="1.1" className="fill-zinc-400 dark:fill-zinc-500" />
+                        {/* Symmetrical Interlocking Chain Link */}
+                        <path
+                          d="M25.5 24.5h-4a3.5 3.5 0 0 1 0-7h4"
+                          className="stroke-zinc-800 dark:stroke-zinc-200"
+                          strokeWidth="1.7"
+                          strokeLinecap="round"
+                        />
+                        <path
+                          d="M30.5 17.5h4a3.5 3.5 0 0 1 0 7h-4"
+                          className="stroke-zinc-800 dark:stroke-zinc-200"
+                          strokeWidth="1.7"
+                          strokeLinecap="round"
+                        />
+                        <path
+                          d="M23.5 21h9"
+                          className="stroke-[#D65427]"
+                          strokeWidth="1.7"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    ),
+                  },
+                  {
+                    value: 'discogs' as ImportSourceMode,
+                    title: t('transfer.intakeBay.discogsTitle'),
+                    sub: t('transfer.intakeBay.discogsSub'),
+                    glyph: (
+                      <svg viewBox="0 0 56 42" fill="none" className="w-12 h-9" aria-hidden="true">
+                        <circle
+                          cx="28"
+                          cy="21"
+                          r="13.5"
+                          className="fill-[#222428] dark:fill-zinc-950 stroke-zinc-700 dark:stroke-zinc-300"
+                          strokeWidth="1.4"
+                        />
+                        <circle
+                          cx="28"
+                          cy="21"
+                          r="9.2"
+                          className="stroke-zinc-600/70"
+                          strokeWidth="0.9"
+                        />
+                        <circle
+                          cx="28"
+                          cy="21"
+                          r="4.2"
+                          className="fill-zinc-200 dark:fill-zinc-700 stroke-zinc-700 dark:stroke-zinc-300"
+                          strokeWidth="1.2"
+                        />
+                        <circle cx="28" cy="21" r="1.2" className="fill-[#222428] dark:fill-zinc-200" />
+                        <path
+                          d="M11 26h34l2 8.5a2 2 0 0 1-2 2H11a2 2 0 0 1-2-2l2-8.5Z"
+                          className="fill-white dark:fill-zinc-800 stroke-zinc-700 dark:stroke-zinc-300"
+                          strokeWidth="1.6"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d="M21 31h14"
+                          className="stroke-zinc-400 dark:stroke-zinc-500"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    ),
+                  },
+                ] as const
+              ).map((opt) => {
+                const active = importMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setImportMode(opt.value);
+                      setParseError(null);
+                      if (opt.value !== 'link') {
+                        setActiveVideoChapterUrl(null);
                       }
                     }}
                     className={cn(
-                      'rounded-xl border-2 border-dashed p-5 text-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
-                      draggingFile
-                        ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/30'
-                        : 'border-slate-200 dark:border-zinc-700 bg-slate-50/60 dark:bg-zinc-950/40 hover:border-slate-300 dark:hover:border-zinc-600',
+                      'relative overflow-hidden rounded-xl border px-4 py-4 sm:py-5 text-center flex flex-col items-center justify-center gap-2 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D65427]/35',
+                      active
+                        ? 'bg-white dark:bg-zinc-950 border-zinc-300/90 dark:border-zinc-700 shadow-[0_1px_3px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.03)]'
+                        : 'bg-zinc-50/95 dark:bg-zinc-900/75 border-zinc-200/95 dark:border-zinc-800 hover:bg-white dark:hover:bg-zinc-800/80 hover:border-zinc-300 dark:hover:border-zinc-700',
                     )}
                   >
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".m3u8,.m3u,.csv,.tsv,.txt,.xml,.plist"
-                      onChange={handleFileInputChange}
-                      className="hidden"
+                    {/* Burnt-terracotta active top strip */}
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'absolute inset-x-0 top-0 h-[3px] transition-opacity',
+                        active ? 'bg-[#D65427] opacity-100' : 'opacity-0',
+                      )}
                     />
-
-                    {fileName ? (
-                      <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-                        <div className="size-9 rounded-lg bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 grid place-items-center shrink-0">
-                          <FileText className="size-4" />
-                        </div>
-                        <div className="text-left min-w-0">
-                          <div className="text-xs font-medium text-slate-900 dark:text-zinc-100 truncate">
-                            {fileName}
-                          </div>
-                          <div className="text-[11.5px] text-slate-500 dark:text-zinc-400 font-mono">
-                            {fileSize !== null ? `${formatBytes(fileSize)} · ` : ''}
-                            {t('transfer.nonEmptyLines', { pastedLineCount })}
-                          </div>
-                        </div>
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setFileName('');
-                            setFileSize(null);
-                            setFileContent('');
-                            setTextAreaExpanded(true);
-                          }}
-                        >
-                          <X className="size-3.5" />
-                          {t('transfer.removeFile')}
-                        </Button>
+                    <div className={cn('transition-transform duration-200', active ? 'scale-100' : 'scale-[0.97]')}>
+                      {opt.glyph}
+                    </div>
+                    <div className="space-y-0.5">
+                      <div className={cn('text-[13.5px] font-semibold tracking-tight', active ? 'text-zinc-950 dark:text-zinc-50' : 'text-zinc-800 dark:text-zinc-200')}>
+                        {opt.title}
                       </div>
-                    ) : (
-                      <div className="flex flex-col items-center gap-2">
-                        <div className="size-10 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-500 dark:text-zinc-400 grid place-items-center">
-                          <Upload className="size-4" />
-                        </div>
-                        <div className="space-y-0.5">
-                          <p className="text-xs font-medium text-slate-800 dark:text-zinc-200">
-                            {t('transfer.dragAndDropA')}
-                          </p>
-                          <p className="text-[11.5px] text-slate-500 dark:text-zinc-400">
-                            {t('transfer.supportsM3u8M3uCsv')}
-                          </p>
-                        </div>
+                      <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                        {opt.sub}
                       </div>
-                    )}
-                  </div>
+                    </div>
+                    <span
+                      className={cn(
+                        'text-[9.5px] font-mono uppercase tracking-[0.12em] px-2 py-0.5 rounded-full transition-opacity',
+                        active
+                          ? 'bg-[#FCECE6] text-[#C24A22] dark:bg-[#D65427]/15 dark:text-[#F08660] opacity-100'
+                          : 'opacity-0 select-none',
+                      )}
+                    >
+                      ACTIVE
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
 
-                  {/* Expandable Textarea for direct paste / inspection */}
-                  <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/40 dark:bg-zinc-950/30 overflow-hidden">
-                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-slate-200/70 dark:border-zinc-800">
+            {/* Active Intake Workspace Panel */}
+            <div className="rounded-xl bg-white dark:bg-zinc-950 border border-zinc-200/85 dark:border-zinc-800 p-4 sm:p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+              {/* File / Text Mode */}
+              {importMode === 'file' && (
+                <div className="space-y-4">
+                  {/* Top Bar: Upload File / Paste Text Segmented Switch + Format Controls */}
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="inline-flex items-center p-0.5 rounded-full bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 self-start">
                       <button
                         type="button"
-                        onClick={() => setTextAreaExpanded((v) => !v)}
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-zinc-300 cursor-pointer"
-                      >
-                        {textAreaExpanded ? (
-                          <ChevronUp className="size-3.5 text-slate-400" />
-                        ) : (
-                          <ChevronDown className="size-3.5 text-slate-400" />
+                        onClick={() => setFileInputSubMode('upload')}
+                        className={cn(
+                          'h-7 px-3.5 rounded-full text-xs font-medium transition-all cursor-pointer',
+                          fileInputSubMode === 'upload'
+                            ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 shadow-xs'
+                            : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200',
                         )}
-                        <span>
-                          {t('transfer.pasteTracklistTextDirectly')}
-                        </span>
+                      >
+                        {t('transfer.intakeMode.uploadFile')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFileInputSubMode('paste')}
+                        className={cn(
+                          'h-7 px-3.5 rounded-full text-xs font-medium transition-all cursor-pointer inline-flex items-center gap-1.5',
+                          fileInputSubMode === 'paste'
+                            ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 shadow-xs'
+                            : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200',
+                        )}
+                      >
+                        <span>{t('transfer.intakeMode.pasteText')}</span>
                         {pastedLineCount > 0 && (
-                          <Pill tone="neutral" mono>
-                            {t('transfer.lines', { pastedLineCount })}
-                          </Pill>
+                          <span
+                            className={cn(
+                              'text-[10px] font-mono px-1.5 py-px rounded-full leading-none',
+                              fileInputSubMode === 'paste'
+                                ? 'bg-white/20 text-white dark:bg-zinc-900/20 dark:text-zinc-900'
+                                : 'bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
+                            )}
+                          >
+                            {pastedLineCount}
+                          </span>
                         )}
                       </button>
-
-                      {fileContent && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFileContent('');
-                            setFileName('');
-                            setFileSize(null);
-                          }}
-                          className="text-xs text-slate-400 dark:text-zinc-500 hover:text-slate-700 dark:hover:text-zinc-300 cursor-pointer"
-                        >
-                          {t('transfer.clear')}
-                        </button>
-                      )}
                     </div>
 
-                    {textAreaExpanded && (
-                      <div className="p-3">
-                        <Textarea
-                          mono
-                          rows={6}
-                          value={fileContent}
-                          onChange={(e) => setFileContent(e.target.value)}
-                          placeholder={t('transfer.pasteM3u8CsvOr')}
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Format & Text Order Controls */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <FormField
-                      label={t('transfer.parseFormat')}
-                      htmlFor="transfer-file-format"
-                      help={t('transfer.autoDetectsM3u8Csv')}
-                    >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 lg:w-[420px]">
                       <Select
                         id="transfer-file-format"
                         value={fileFormat}
                         options={fileFormatOptions}
                         onValueChange={(val) => setFileFormat(val as TransferFileFormat)}
                       />
-                    </FormField>
-
-                    <FormField
-                      label={t('transfer.plainTextFieldOrder')}
-                      htmlFor="transfer-text-order"
-                      help={t('transfer.appliedWhenParsingPlain')}
-                    >
                       <Select
                         id="transfer-text-order"
                         value={importTextOrder}
                         options={textOrderOptions}
                         onValueChange={(val) => setImportTextOrder(val as TransferTextOrder)}
                       />
-                    </FormField>
+                    </div>
                   </div>
 
-                  <div className="flex items-center justify-end pt-1">
-                    <Button
-                      variant="primary"
-                      size="md"
-                      loading={parsing}
-                      disabled={!fileContent.trim()}
-                      onClick={() => void handleParseFile()}
+                  {/* Recessed Dashed Dropzone OR Direct Paste Textarea */}
+                  {fileInputSubMode === 'upload' ? (
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDraggingFile(true);
+                      }}
+                      onDragLeave={() => setDraggingFile(false)}
+                      onDrop={handleDrop}
+                      onClick={() => fileInputRef.current?.click()}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          fileInputRef.current?.click();
+                        }
+                      }}
+                      className={cn(
+                        'rounded-xl border border-dashed px-5 py-8 text-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D65427]/30',
+                        draggingFile
+                          ? 'border-[#D65427] bg-orange-50/40 dark:bg-[#D65427]/10'
+                          : 'border-zinc-300 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-900/50 hover:border-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-900',
+                      )}
                     >
-                      {!parsing && <Sparkles className="size-4" />}
-                      {parsing ? t('transfer.parsing') : t('transfer.parseTracklist')}
-                    </Button>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".m3u8,.m3u,.csv,.tsv,.txt,.xml,.plist"
+                        onChange={handleFileInputChange}
+                        className="hidden"
+                      />
+
+                      {fileName ? (
+                        <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                          <div className="size-10 rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[#D65427] grid place-items-center shrink-0 shadow-2xs">
+                            <FileText className="size-4" />
+                          </div>
+                          <div className="text-center sm:text-left min-w-0">
+                            <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                              {fileName}
+                            </div>
+                            <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400 font-mono">
+                              {fileSize !== null ? `${formatBytes(fileSize)} · ` : ''}
+                              {t('transfer.nonEmptyLines', { pastedLineCount })}
+                            </div>
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setFileName('');
+                              setFileSize(null);
+                              setFileContent('');
+                            }}
+                          >
+                            <X className="size-3.5" />
+                            {t('transfer.removeFile')}
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                          <div className="size-9 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 grid place-items-center shrink-0">
+                            <FileUp className="size-4" />
+                          </div>
+                          <div className="text-center sm:text-left space-y-0.5">
+                            <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                              {t('transfer.dragAndDropA')}
+                            </p>
+                            <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400">
+                              {t('transfer.supportsM3u8M3uCsv')}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <Textarea
+                        mono
+                        rows={6}
+                        value={fileContent}
+                        onChange={(e) => setFileContent(e.target.value)}
+                        placeholder={t('transfer.pasteM3u8CsvOr')}
+                      />
+                    </div>
+                  )}
+
+                  {/* Action Footer Row */}
+                  <div className="flex items-center justify-between gap-3 pt-1 flex-wrap border-t border-stone-100 dark:border-zinc-800/80">
+                    <div className="text-[11.5px] text-stone-500 dark:text-zinc-400 font-mono">
+                      {pastedLineCount > 0
+                        ? t('transfer.nonEmptyLines', { pastedLineCount })
+                        : t('transfer.autoDetectsM3u8Csv')}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {fileContent && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={parsing}
+                          onClick={() => {
+                            setFileContent('');
+                            setFileName('');
+                            setFileSize(null);
+                          }}
+                        >
+                          {t('transfer.clear')}
+                        </Button>
+                      )}
+                      <Button
+                        variant="primary"
+                        size="md"
+                        loading={parsing}
+                        disabled={!fileContent.trim()}
+                        onClick={() => void handleParseFile()}
+                      >
+                        {!parsing && <Sparkles className="size-4" />}
+                        {parsing ? t('transfer.parsing') : t('transfer.parseTracklist')}
+                      </Button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1823,9 +1991,9 @@ export function PlaylistTransferPage({
               {importMode === 'link' && (
                 activeVideoChapterUrl ? (
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-3 flex-wrap px-3.5 py-2.5 rounded-xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-900/60">
-                      <div className="flex items-center gap-2 text-xs font-medium text-blue-800 dark:text-blue-200">
-                        <ListVideo className="size-4 shrink-0" />
+                    <div className="flex items-center justify-between gap-3 flex-wrap px-3.5 py-2.5 rounded-xl bg-stone-50 dark:bg-zinc-900/70 border border-stone-200/80 dark:border-zinc-800">
+                      <div className="flex items-center gap-2 text-xs font-medium text-stone-800 dark:text-zinc-200">
+                        <ListVideo className="size-4 shrink-0 text-[#D65427]" />
                         <span>{t('transfer.videoChaptersDetectedHint')}</span>
                       </div>
                       <Button
@@ -1840,30 +2008,32 @@ export function PlaylistTransferPage({
                         {t('transfer.backToLinkInput')}
                       </Button>
                     </div>
-                    <VideoChaptersExtractorPanel
-                      accounts={accounts}
-                      initialUrl={activeVideoChapterUrl}
-                      onClearInitialUrl={onClearInitialVideoUrl}
-                      onNotify={onNotify}
-                    />
+                    <Suspense fallback={<PageSuspenseFallback compact />}>
+                      <VideoChaptersExtractorPanel
+                        accounts={accounts}
+                        initialUrl={activeVideoChapterUrl}
+                        onClearInitialUrl={onClearInitialVideoUrl}
+                        onNotify={onNotify}
+                      />
+                    </Suspense>
                   </div>
                 ) : (
                 <div className="space-y-4">
                   {/* Supported Platform Badges */}
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs text-slate-500 dark:text-zinc-400">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11.5px] text-stone-500 dark:text-zinc-400 mr-1">
                       {t('transfer.supported')}
                     </span>
                     {CORE_PLATFORMS.map((p) => (
                       <span
                         key={p}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 text-slate-700 dark:text-zinc-300"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-zinc-50 dark:bg-zinc-900 border border-zinc-200/85 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300"
                       >
                         <PlatformLogo platform={p} className="size-3.5" />
                         <span>{getPlatformLabel(p, isEn)}</span>
                       </span>
                     ))}
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 text-slate-700 dark:text-zinc-300">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-zinc-50 dark:bg-zinc-900 border border-zinc-200/85 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
                       <PlatformLogo platform="qishui" className="size-3.5" />
                       <span>{t('transfer.qishuiMusic')}</span>
                     </span>
@@ -1883,7 +2053,7 @@ export function PlaylistTransferPage({
                     />
                   </FormField>
 
-                  <div className="flex items-center justify-end gap-2">
+                  <div className="flex items-center justify-end gap-2 pt-1 border-t border-stone-100 dark:border-zinc-800/80">
                     {shareLinkInput && (
                       <Button
                         variant="ghost"
@@ -1919,7 +2089,7 @@ export function PlaylistTransferPage({
                     <div
                       role="tablist"
                       aria-label={t('transfer.discogsImportSource')}
-                      className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800"
+                      className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-full bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800"
                     >
                       {(
                         [
@@ -1949,10 +2119,10 @@ export function PlaylistTransferPage({
                               setParseError(null);
                             }}
                             className={cn(
-                              'px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
+                              'h-7 px-3 rounded-full text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900/20',
                               active
-                                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs ring-1 ring-slate-200/80 dark:ring-zinc-700'
-                                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200',
+                                ? 'bg-stone-900 text-white dark:bg-zinc-100 dark:text-zinc-900 shadow-xs'
+                                : 'text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-200',
                             )}
                           >
                             {tab.label}
@@ -1962,10 +2132,11 @@ export function PlaylistTransferPage({
                     </div>
 
                     {discogsHasToken && (
-                      <Pill tone="success">
-                        <KeyRound className="size-3" />
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-stone-100 dark:bg-zinc-800 text-stone-700 dark:text-zinc-300 border border-stone-200/80 dark:border-zinc-700">
+                        <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                        <KeyRound className="size-3 text-stone-500 dark:text-zinc-400" />
                         {t('transfer.encryptedTokenSaved')}
-                      </Pill>
+                      </span>
                     )}
                   </div>
 
@@ -2013,7 +2184,7 @@ export function PlaylistTransferPage({
                                 loading={savingDiscogsSettings}
                                 disabled={clearingDiscogsToken}
                                 onClick={() => void handleSaveDiscogsSettings()}
-                                className="text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
+                                className="text-stone-700 dark:text-zinc-300 hover:text-stone-900 dark:hover:text-zinc-100"
                               >
                                 {!savingDiscogsSettings && <Save className="size-3" />}
                                 {t('transfer.saveCredentials')}
@@ -2062,7 +2233,7 @@ export function PlaylistTransferPage({
                                 loading={loadingDiscogsFolders}
                                 disabled={!discogsUsername.trim()}
                                 onClick={() => void handleLoadDiscogsFolders()}
-                                className="text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
+                                className="text-stone-700 dark:text-zinc-300 hover:text-stone-900 dark:hover:text-zinc-100"
                               >
                                 {!loadingDiscogsFolders && <FolderOpen className="size-3" />}
                                 {t('transfer.loadFolders')}
@@ -2101,7 +2272,7 @@ export function PlaylistTransferPage({
                     </div>
                   )}
 
-                  <div className="flex items-center justify-end gap-2 pt-1">
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100 dark:border-zinc-800/80">
                     {discogsSource === 'release' && discogsReleaseUrl && (
                       <Button
                         variant="ghost"
@@ -2129,7 +2300,7 @@ export function PlaylistTransferPage({
                           alt=""
                           aria-hidden="true"
                           draggable={false}
-                          className="size-4 rounded-[20%] object-cover select-none"
+                          className="size-4 rounded-[20%] object-cover select-none" loading="lazy" decoding="async"
                         />
                       )}
                       {parsing
@@ -2147,8 +2318,8 @@ export function PlaylistTransferPage({
                   description={parseError}
                 />
               )}
-            </CardBody>
-          </Card>
+            </div>
+          </div>
 
           {/* Step 2: Preview Parsed Tracks & Configure Target */}
           {parseResult && !(importMode === 'link' && activeVideoChapterUrl) && (
@@ -2191,7 +2362,7 @@ export function PlaylistTransferPage({
                             src={discogsPng}
                             alt="Discogs"
                             draggable={false}
-                            className="size-3.5 rounded-[20%] object-cover select-none"
+                            className="size-3.5 rounded-[20%] object-cover select-none" loading="lazy" decoding="async"
                           />
                           Discogs
                         </span>
@@ -2230,8 +2401,8 @@ export function PlaylistTransferPage({
                           className={cn(
                             'px-2.5 py-1 rounded-full text-[11.5px] font-medium border cursor-pointer',
                             active
-                              ? 'bg-blue-600 text-white border-blue-600'
-                              : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-blue-400',
+                              ? 'bg-stone-900 text-white border-stone-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100'
+                              : 'bg-white dark:bg-zinc-900 text-stone-600 dark:text-zinc-300 border-stone-200 dark:border-zinc-700 hover:border-stone-400',
                           )}
                         >
                           {label} ({pl.trackCount})
@@ -2277,7 +2448,7 @@ export function PlaylistTransferPage({
                               type="checkbox"
                               checked={allParsedSelected}
                               onChange={toggleAllParsed}
-                              className="rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                              className="rounded border-stone-300 dark:border-zinc-600 accent-stone-900 dark:accent-zinc-100 cursor-pointer"
                             />
                             <span>
                               {t('transfer.selectAll', { tracksLength: parseResult.tracks.length })}
@@ -2329,7 +2500,7 @@ export function PlaylistTransferPage({
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200/80 dark:divide-zinc-800/80 bg-white dark:bg-zinc-900">
-                              {parseResult.tracks.map((track) => {
+                              {parseResult.tracks.slice(0, parsedRenderLimit).map((track) => {
                                 const checked = selectedParsedSet.has(track.index);
                                 return (
                                   <tr
@@ -2338,7 +2509,7 @@ export function PlaylistTransferPage({
                                     className={cn(
                                       'cursor-pointer transition-colors',
                                       checked
-                                        ? 'bg-blue-50/30 dark:bg-blue-950/15 hover:bg-blue-50/60 dark:hover:bg-blue-950/25'
+                                        ? 'bg-stone-100/65 dark:bg-zinc-800/45 hover:bg-stone-100 dark:hover:bg-zinc-800/70'
                                         : 'hover:bg-slate-50 dark:hover:bg-zinc-800/40 opacity-65',
                                     )}
                                   >
@@ -2351,7 +2522,7 @@ export function PlaylistTransferPage({
                                         checked={checked}
                                         onChange={() => toggleOneParsed(track.index)}
                                         aria-label={t('common.select', { trackTitle: track.title })}
-                                        className="rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                        className="rounded border-stone-300 dark:border-zinc-600 accent-stone-900 dark:accent-zinc-100 cursor-pointer"
                                       />
                                     </td>
                                     <td className="py-2 px-2 font-mono text-slate-400 dark:text-zinc-500">
@@ -2375,6 +2546,19 @@ export function PlaylistTransferPage({
                                   </tr>
                                 );
                               })}
+                              {parseResult.tracks.length > parsedRenderLimit && (
+                                <tr>
+                                  <td colSpan={7} className="py-2.5 text-center bg-slate-50/60 dark:bg-zinc-950/40">
+                                    <Button
+                                      variant="secondary"
+                                      size="xs"
+                                      onClick={() => setParsedRenderLimit((n) => n + 200)}
+                                    >
+                                      {t('smartPlaylists.viewAllTracks', { count: parseResult.tracks.length })}
+                                    </Button>
+                                  </td>
+                                </tr>
+                              )}
                             </tbody>
                           </table>
                         </div>
@@ -2620,7 +2804,7 @@ export function PlaylistTransferPage({
                             src={musicBrainzSvg}
                             alt="MusicBrainz"
                             draggable={false}
-                            className="size-3.5 object-contain select-none"
+                            className="size-3.5 object-contain select-none" loading="lazy" decoding="async"
                           />
                           {t('transfer.musicbrainzIsrcEnriched', { value: matchResult.musicBrainzEnrichedCount })}
                         </Pill>
@@ -2732,7 +2916,7 @@ export function PlaylistTransferPage({
                   />
                 ) : (
                   <div className="rounded-xl border border-slate-200 dark:border-zinc-800 divide-y divide-slate-200 dark:divide-zinc-800 overflow-hidden">
-                    {filteredMatchEntries.map(({ item, rowIdx }) => {
+                    {filteredMatchEntries.slice(0, matchRenderLimit).map(({ item, rowIdx }) => {
                       const activeCand = getActiveCandidate(item, chosenCandidateIdx[rowIdx]);
                       const isChecked = Boolean(checkedMatchRows[rowIdx]);
                       const statusEntry = MATCH_STATUS_META[item.status];
@@ -2767,7 +2951,7 @@ export function PlaylistTransferPage({
                           className={cn(
                             'p-3.5 sm:px-4 space-y-2.5 transition-colors',
                             isChecked
-                              ? 'bg-blue-50/25 dark:bg-blue-950/15'
+                              ? 'bg-stone-100/60 dark:bg-zinc-800/40'
                               : 'bg-white dark:bg-zinc-900',
                           )}
                         >
@@ -2785,7 +2969,7 @@ export function PlaylistTransferPage({
                                   }))
                                 }
                                 aria-label={t('transfer.selectToWrite', { inputTitle: item.input.title })}
-                                className="mt-1 rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:cursor-not-allowed shrink-0"
+                                className="mt-1 rounded border-stone-300 dark:border-zinc-600 accent-stone-900 dark:accent-zinc-100 cursor-pointer disabled:cursor-not-allowed shrink-0"
                               />
                               <div className="min-w-0 flex-1 space-y-1">
                                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -2872,8 +3056,8 @@ export function PlaylistTransferPage({
                                     >
                                       {isPlaying ? (
                                         <>
-                                          <Pause className="size-3.5 text-blue-600 dark:text-blue-400" />
-                                          <Volume2 className="size-3.5 text-blue-600 dark:text-blue-400 animate-pulse" />
+                                          <Pause className="size-3.5 text-stone-900 dark:text-zinc-100" />
+                                          <Volume2 className="size-3.5 text-stone-900 dark:text-zinc-100 animate-pulse" />
                                         </>
                                       ) : (
                                         <>
@@ -2945,6 +3129,17 @@ export function PlaylistTransferPage({
                         </div>
                       );
                     })}
+                    {filteredMatchEntries.length > matchRenderLimit && (
+                      <div className="px-4 py-3 text-center bg-slate-50/60 dark:bg-zinc-950/40">
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => setMatchRenderLimit((n) => n + 150)}
+                        >
+                          {t('smartPlaylists.viewAllTracks', { count: filteredMatchEntries.length })}
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
               </CardBody>
@@ -2988,440 +3183,415 @@ export function PlaylistTransferPage({
       )}
 
       {/* ====================================================================
-          TAB 2: PLAYLIST EXPORT
+          TAB 2: PLAYLIST EXPORT (Scheme 3A: Master Disc Format Cartridge Exporter)
          ==================================================================== */}
-      {activeTab === 'export' && (
-        <div className="max-w-4xl space-y-6">
-          <Card>
-            <CardHeader
-              title={t('transfer.selectExportSource')}
-              description={t('transfer.exportAnyConnectedPlatform')}
-              icon={<Download className="size-4" />}
-            />
-            <CardBody className="space-y-5">
-              {/* Source Mode Selector Cards */}
-              <div
-                className={cn(
-                  'grid grid-cols-1 gap-3',
-                  exportParsedResult ? 'sm:grid-cols-3' : 'sm:grid-cols-2',
-                )}
-              >
-                {(
-                  [
-                    {
-                      value: 'account' as ExportSourceMode,
-                      title: t('transfer.fromConnectedAccount'),
-                      desc: t('transfer.readTracksFromAny'),
-                      icon: ListMusic,
-                    },
-                    {
-                      value: 'link' as ExportSourceMode,
-                      title: t('transfer.fromPublicShareLink'),
-                      desc: t('transfer.noAccountRequiredPaste'),
-                      icon: Link2,
-                    },
-                    ...(exportParsedResult
-                      ? [
-                          {
-                            value: 'parsed' as ExportSourceMode,
-                            title: t('transfer.exportParsedList2'),
-                            desc: t('transfer.tracks2', { value: exportParsedResult.playlistName, tracksLength: exportParsedResult.tracks.length }),
-                            icon: FileText,
-                          },
-                        ]
-                      : []),
-                  ] as const
-                ).map((opt) => {
-                  const Icon = opt.icon;
-                  const active = exportSourceMode === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        setExportSourceMode(opt.value);
-                        setExportPreview(null);
-                      }}
-                      className={cn(
-                        'p-3.5 rounded-xl border text-left flex flex-col gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
-                        active
-                          ? 'border-blue-500 dark:border-blue-400 bg-blue-50/50 dark:bg-blue-950/30 ring-1 ring-blue-500/25'
-                          : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-slate-300 dark:hover:border-zinc-700',
-                      )}
-                    >
-                      <div className="flex items-center justify-between gap-2 w-full">
-                        <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-zinc-100">
-                          <span
-                            className={cn(
-                              'size-7 rounded-lg inline-grid place-items-center shrink-0',
-                              active
-                                ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400'
-                                : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400',
-                            )}
-                          >
-                            <Icon className="size-3.5" />
-                          </span>
-                          {opt.title}
-                        </span>
-                        <span
-                          className={cn(
-                            'size-4 rounded-full border inline-grid place-items-center shrink-0',
-                            active
-                              ? 'border-blue-600 dark:border-blue-500 bg-blue-600 dark:bg-blue-500 text-white'
-                              : 'border-slate-300 dark:border-zinc-600 bg-white dark:bg-zinc-900',
-                          )}
-                          aria-hidden="true"
-                        >
-                          {active && <Check className="size-2.5" />}
-                        </span>
-                      </div>
-                      <p className="text-[11.5px] leading-relaxed text-slate-500 dark:text-zinc-400">
-                        {opt.desc}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
+      {activeTab === 'export' && (() => {
+        const selectedExportPlaylist = exportPlaylists.find((p) => p.id === exportPlaylistId);
+        const exportReady =
+          (exportSourceMode === 'account' && Boolean(exportAccountId && exportPlaylistId.trim())) ||
+          (exportSourceMode !== 'account' && Boolean(exportParsedResult && exportParsedResult.tracks.length > 0));
+        const activeExportBusy = Boolean(exportActionKey);
 
-              {/* Export Source Form */}
-              {exportSourceMode === 'account' && (
-                <>
-                  {accounts.length === 0 ? (
-                    <AlertBanner
-                      tone="warning"
-                      title={t('transfer.noMusicPlatformAccounts')}
-                      description={t('transfer.connectAnAccountOn')}
-                    />
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <FormField label={t('transfer.selectAccount')} htmlFor="export-account">
-                        <Select
-                          id="export-account"
-                          value={exportAccountId}
-                          options={allAccountOptions}
-                          placeholder={t('transfer.selectAPlatformAccount')}
-                          onValueChange={(val) => {
-                            setExportAccountId(val);
-                            setExportPreview(null);
-                          }}
-                        />
-                      </FormField>
-
-                      {isExportAccountPublicOnly ? (
-                        <FormField
-                          label={t('common.publicPlaylistIdOr')}
-                          htmlFor="export-playlist-input"
-                          help={t('transfer.readOnlyAccountsCannot')}
-                        >
-                          <Input
-                            id="export-playlist-input"
-                            mono
-                            value={exportPlaylistId}
-                            onChange={(e) => {
-                              setExportPlaylistId(e.target.value);
-                              setExportPreview(null);
-                            }}
-                            placeholder={t('common.pastePublicPlaylistId')}
-                          />
-                        </FormField>
-                      ) : (
-                        <FormField
-                          label={t('transfer.selectPlaylistToExport')}
-                          htmlFor="export-playlist"
-                          action={
-                            <button
-                              type="button"
-                              disabled={loadingExportPlaylists || !exportAccountId}
-                              onClick={() => void loadExportPlaylists(exportAccountId)}
-                              className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md text-xs font-medium text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                            >
-                              <RefreshCw
-                                className={cn('size-3', loadingExportPlaylists && 'animate-spin')}
-                              />
-                              {t('common.refresh')}
-                            </button>
-                          }
-                          help={
-                            loadingExportPlaylists
-                              ? t('transfer.loadingPlaylists')
-                              : exportAccountId && exportPlaylists.length === 0
-                                ? t('transfer.noReadablePlaylistsIn')
-                                : undefined
-                          }
-                        >
-                          <Select
-                            id="export-playlist"
-                            value={exportPlaylistId}
-                            options={exportPlaylistOptions}
-                            placeholder={
-                              loadingExportPlaylists
-                                ? t('common.loadingPlaylists')
-                                : t('common.selectAPlaylist')
-                            }
-                            onValueChange={(val) => {
-                              setExportPlaylistId(val);
-                              setExportPreview(null);
-                            }}
-                            disabled={loadingExportPlaylists || exportPlaylists.length === 0}
-                          />
-                        </FormField>
-                      )}
-                    </div>
-                  )}
-                  {(() => {
-                    const exportAcc = accounts.find((a) => a.id === exportAccountId);
-                    if (!exportAcc || !isVideoPlatform(exportAcc.platform)) return null;
-                    return (
-                      <div className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/40 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
-                        <div className="space-y-0.5">
-                          <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
-                            {t('transfer.cleanVideoTitlesLabel')}
-                          </div>
-                          <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                            {t('transfer.cleanVideoTitlesHelp')}
-                          </p>
-                        </div>
-                        <Switch
-                          checked={exportCleanVideoTitles}
-                          onChange={(checked) => {
-                            setExportCleanVideoTitles(checked);
-                            setExportPreview(null);
-                          }}
-                          ariaLabel={t('transfer.cleanVideoTitlesLabel')}
-                        />
-                      </div>
-                    );
-                  })()}
-                </>
-              )}
-
-              {exportSourceMode === 'link' && (
-                <div className="space-y-3">
-                  <FormField
-                    label={t('transfer.pastePublicPlaylistUrl')}
-                    htmlFor="export-share-link"
-                    help={t('transfer.parseThePublicLink')}
-                  >
-                    <Textarea
-                      id="export-share-link"
-                      rows={3}
-                      value={exportLinkInput}
-                      onChange={(e) => setExportLinkInput(e.target.value)}
-                      placeholder={t('transfer.pasteAPublicPlaylist')}
-                    />
-                  </FormField>
-
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    {exportParsedResult ? (
-                      <div className="inline-flex items-center gap-2 flex-wrap text-xs">
-                        <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <span className="font-medium text-slate-900 dark:text-zinc-100">
-                          {t('transfer.parsed', { value: exportParsedResult.playlistName })}
-                        </span>
-                        <Pill tone="info" mono>
-                          {t('transfer.tracks3', { tracksLength: exportParsedResult.tracks.length })}
-                        </Pill>
-                      </div>
-                    ) : (
-                      <span className="text-xs text-slate-400 dark:text-zinc-500">
-                        {t('transfer.clickTheButtonOn')}
-                      </span>
-                    )}
-
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      loading={exportParsingLink}
-                      disabled={!exportLinkInput.trim()}
-                      onClick={() => void handleParseExportLink()}
-                    >
-                      {!exportParsingLink && <Link2 className="size-3.5" />}
-                      {exportParsingLink
-                        ? t('transfer.parsing2')
-                        : t('transfer.parsePublicLink')}
-                    </Button>
-                  </div>
-                </div>
-              )}
-
-              {exportSourceMode === 'parsed' && exportParsedResult && (
-                <AlertBanner
-                  tone="info"
-                  title={t('transfer.loadedParsedTracklist', { value: exportParsedResult.playlistName })}
-                  description={t('transfer.containsTracksChooseAny', { tracksLength: exportParsedResult.tracks.length })}
-                />
-              )}
-
-              {/* Format Selector Cards */}
-              <section className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-zinc-800">
-                <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
-                  {t('transfer.chooseExportFormat')}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {EXPORT_FORMAT_CARDS.map((card) => {
-                    const Icon = card.icon;
-                    const active = exportFormat === card.value;
+        return (
+        <div className="space-y-6 animate-ts-panel">
+          {/* Upper Horizontal Source Selector Bar */}
+          <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/85 dark:border-zinc-800 shadow-[0_1px_2px_rgba(0,0,0,0.03)] p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+              {/* Left: Segmented Source Mode + Inline Selectors */}
+              <div className="flex flex-col lg:flex-row lg:items-center gap-3 flex-1 min-w-0">
+                <div
+                  role="tablist"
+                  aria-label={t('transfer.selectExportSource')}
+                  className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-100/90 dark:bg-zinc-950 border border-zinc-200/80 dark:border-zinc-800 self-start shrink-0 flex-wrap"
+                >
+                  {(
+                    [
+                      {
+                        value: 'account' as ExportSourceMode,
+                        label: t('transfer.fromConnectedAccount'),
+                      },
+                      {
+                        value: 'link' as ExportSourceMode,
+                        label: t('transfer.fromPublicShareLink'),
+                      },
+                      ...(exportParsedResult
+                        ? [
+                            {
+                              value: 'parsed' as ExportSourceMode,
+                              label: t('transfer.exportParsedList2'),
+                            },
+                          ]
+                        : []),
+                    ] as const
+                  ).map((opt) => {
+                    const active = exportSourceMode === opt.value;
                     return (
                       <button
-                        key={card.value}
+                        key={opt.value}
                         type="button"
-                        aria-pressed={active}
+                        role="tab"
+                        aria-selected={active}
                         onClick={() => {
-                          setExportFormat(card.value);
+                          setExportSourceMode(opt.value);
                           setExportPreview(null);
                         }}
                         className={cn(
-                          'p-3.5 rounded-xl border text-left flex flex-col gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
+                          'h-8 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap',
                           active
-                            ? 'border-blue-500 dark:border-blue-400 bg-blue-50/50 dark:bg-blue-950/30 ring-1 ring-blue-500/25'
-                            : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-slate-300 dark:hover:border-zinc-700',
+                            ? 'bg-stone-900 text-white dark:bg-zinc-100 dark:text-zinc-900 shadow-xs'
+                            : 'text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-100',
                         )}
                       >
-                        <div className="flex items-center justify-between gap-2 w-full">
-                          <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-zinc-100">
-                            <span
-                              className={cn(
-                                'size-7 rounded-lg inline-grid place-items-center shrink-0',
-                                active
-                                  ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400'
-                                  : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400',
-                              )}
-                            >
-                              <Icon className="size-3.5" />
-                            </span>
-                            {t(card.titleKey)}
-                          </span>
-                          <span
-                            className={cn(
-                              'size-4 rounded-full border inline-grid place-items-center shrink-0',
-                              active
-                                ? 'border-blue-600 dark:border-blue-500 bg-blue-600 dark:bg-blue-500 text-white'
-                                : 'border-slate-300 dark:border-zinc-600 bg-white dark:bg-zinc-900',
-                            )}
-                            aria-hidden="true"
-                          >
-                            {active && <Check className="size-2.5" />}
-                          </span>
-                        </div>
-                        <p className="text-[11.5px] leading-relaxed text-slate-500 dark:text-zinc-400">
-                          {t(card.descKey)}
-                        </p>
+                        {opt.label}
                       </button>
                     );
                   })}
                 </div>
 
-                {exportFormat === 'txt' && (
-                  <div className="max-w-xs pt-1">
-                    <FormField
-                      label={t('transfer.plainTextLineFormat')}
-                      htmlFor="export-text-order"
-                    >
-                      <Select
-                        id="export-text-order"
-                        value={exportTextOrder}
-                        options={textOrderOptions}
-                        onValueChange={(val) => {
-                          setExportTextOrder(val as TransferTextOrder);
+                {exportSourceMode === 'account' && accounts.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 flex-1 min-w-0">
+                    <Select
+                      id="export-account"
+                      value={exportAccountId}
+                      options={allAccountOptions}
+                      placeholder={t('transfer.selectAPlatformAccount')}
+                      onValueChange={(val) => {
+                        setExportAccountId(val);
+                        setExportPreview(null);
+                      }}
+                    />
+
+                    {isExportAccountPublicOnly ? (
+                      <Input
+                        id="export-playlist-input"
+                        mono
+                        value={exportPlaylistId}
+                        onChange={(e) => {
+                          setExportPlaylistId(e.target.value);
                           setExportPreview(null);
                         }}
+                        placeholder={t('common.pastePublicPlaylistId')}
                       />
-                    </FormField>
+                    ) : (
+                      <Select
+                        id="export-playlist"
+                        value={exportPlaylistId}
+                        options={exportPlaylistOptions}
+                        placeholder={
+                          loadingExportPlaylists
+                            ? t('common.loadingPlaylists')
+                            : t('common.selectAPlaylist')
+                        }
+                        onValueChange={(val) => {
+                          setExportPlaylistId(val);
+                          setExportPreview(null);
+                        }}
+                        disabled={loadingExportPlaylists || exportPlaylists.length === 0}
+                      />
+                    )}
                   </div>
                 )}
-              </section>
-            </CardBody>
-
-            <CardFooter className="justify-between flex-wrap">
-              <span className="text-xs text-slate-400 dark:text-zinc-500">
-                {t('transfer.exportFilesAreGenerated')}
-              </span>
-              <div className="flex items-center gap-2 flex-wrap">
-                <Button
-                  variant="secondary"
-                  size="md"
-                  loading={exportingPreview}
-                  disabled={
-                    exportingDownload ||
-                    (exportSourceMode === 'account' &&
-                      (!exportAccountId || !exportPlaylistId.trim())) ||
-                    (exportSourceMode !== 'account' && !exportParsedResult)
-                  }
-                  onClick={() => void handleExportAction('preview')}
-                >
-                  {!exportingPreview && <Eye className="size-4" />}
-                  {t('transfer.previewExport')}
-                </Button>
-                <Button
-                  variant="primary"
-                  size="md"
-                  loading={exportingDownload}
-                  disabled={
-                    exportingPreview ||
-                    (exportSourceMode === 'account' &&
-                      (!exportAccountId || !exportPlaylistId.trim())) ||
-                    (exportSourceMode !== 'account' && !exportParsedResult)
-                  }
-                  onClick={() => void handleExportAction('download')}
-                >
-                  {!exportingDownload && <Download className="size-4" />}
-                  {exportingDownload
-                    ? t('transfer.generating')
-                    : t('transfer.generateDownload')}
-                </Button>
               </div>
-            </CardFooter>
-          </Card>
+
+              {/* Right: Selected Playlist Summary + Refresh (aligned on single horizontal axis) */}
+              {exportSourceMode === 'account' && accounts.length > 0 && !isExportAccountPublicOnly && (
+                <div className="flex items-center justify-between xl:justify-end gap-3 shrink-0 border-t xl:border-t-0 xl:border-l border-stone-200/75 dark:border-zinc-800 pt-3 xl:pt-0 xl:pl-4">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ExportPlaylistThumb
+                      src={selectedExportPlaylist?.coverUrl}
+                      alt={selectedExportPlaylist?.name ?? ''}
+                      platform={selectedExportAccount?.platform ?? null}
+                    />
+                    <span className="text-xs font-mono font-semibold text-stone-800 dark:text-zinc-200 tabular-nums whitespace-nowrap">
+                      {selectedExportPlaylist
+                        ? t('transfer.exportPlaylistCount', { count: selectedExportPlaylist.trackCount })
+                        : t('common.selectAPlaylist')}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loadingExportPlaylists || !exportAccountId}
+                    onClick={() => void loadExportPlaylists(exportAccountId)}
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-medium text-stone-700 dark:text-zinc-200 hover:text-stone-900 dark:hover:text-zinc-100 hover:border-stone-300 dark:hover:border-zinc-600 hover:bg-stone-50 dark:hover:bg-zinc-700/70 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <RefreshCw className={cn('size-3.5', loadingExportPlaylists && 'animate-spin')} />
+                    <span>{t('common.refresh')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {exportSourceMode === 'account' && accounts.length === 0 && (
+              <AlertBanner
+                tone="warning"
+                title={t('transfer.noMusicPlatformAccounts')}
+                description={t('transfer.connectAnAccountOn')}
+              />
+            )}
+
+            {exportSourceMode === 'account' && (() => {
+              const exportAcc = accounts.find((a) => a.id === exportAccountId);
+              if (!exportAcc || !isVideoPlatform(exportAcc.platform)) return null;
+              return (
+                <div className="rounded-xl border border-[#EAE7E0] dark:border-zinc-800 bg-[#FAF9F6] dark:bg-zinc-950/40 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-medium text-stone-800 dark:text-zinc-200">
+                      {t('transfer.cleanVideoTitlesLabel')}
+                    </div>
+                    <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+                      {t('transfer.cleanVideoTitlesHelp')}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={exportCleanVideoTitles}
+                    onChange={(checked) => {
+                      setExportCleanVideoTitles(checked);
+                      setExportPreview(null);
+                    }}
+                    ariaLabel={t('transfer.cleanVideoTitlesLabel')}
+                  />
+                </div>
+              );
+            })()}
+
+            {exportSourceMode === 'link' && (
+              <div className="space-y-3 pt-1 border-t border-stone-100 dark:border-zinc-800">
+                <FormField
+                  label={t('transfer.pastePublicPlaylistUrl')}
+                  htmlFor="export-share-link"
+                  help={t('transfer.parseThePublicLink')}
+                >
+                  <Textarea
+                    id="export-share-link"
+                    rows={2}
+                    value={exportLinkInput}
+                    onChange={(e) => setExportLinkInput(e.target.value)}
+                    placeholder={t('transfer.pasteAPublicPlaylist')}
+                  />
+                </FormField>
+
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  {exportParsedResult ? (
+                    <div className="inline-flex items-center gap-2 flex-wrap text-xs">
+                      <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="font-medium text-stone-900 dark:text-zinc-100">
+                        {t('transfer.parsed', { value: exportParsedResult.playlistName })}
+                      </span>
+                      <Pill tone="info" mono>
+                        {t('transfer.tracks3', { tracksLength: exportParsedResult.tracks.length })}
+                      </Pill>
+                    </div>
+                  ) : (
+                    <span className="text-xs text-stone-400 dark:text-zinc-500">
+                      {t('transfer.clickTheButtonOn')}
+                    </span>
+                  )}
+
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={exportParsingLink}
+                    disabled={!exportLinkInput.trim()}
+                    onClick={() => void handleParseExportLink()}
+                  >
+                    {!exportParsingLink && <Link2 className="size-3.5" />}
+                    {exportParsingLink ? t('transfer.parsing2') : t('transfer.parsePublicLink')}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {exportSourceMode === 'parsed' && exportParsedResult && (
+              <div className="pt-1 border-t border-stone-100 dark:border-zinc-800">
+                <AlertBanner
+                  tone="info"
+                  title={t('transfer.loadedParsedTracklist', { value: exportParsedResult.playlistName })}
+                  description={t('transfer.containsTracksChooseAny', { tracksLength: exportParsedResult.tracks.length })}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Section Heading */}
+          <div className="flex items-end justify-between gap-3 flex-wrap px-0.5">
+            <div>
+              <h3 className="text-[15px] font-semibold tracking-tight text-stone-900 dark:text-zinc-100">
+                {t('transfer.exportCartridgeHeading')}
+              </h3>
+              <p className="text-[10.5px] font-mono uppercase tracking-[0.12em] text-stone-400 dark:text-zinc-500 mt-0.5">
+                {t('transfer.exportCartridgeSub')}
+              </p>
+            </div>
+            <span className="text-[11.5px] text-stone-400 dark:text-zinc-500">
+              {t('transfer.exportFilesAreGenerated')}
+            </span>
+          </div>
+
+          {/* 4-Column Master Disc Format Cartridge Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            {EXPORT_FORMAT_CARDS.map((card) => {
+              const isSelected = exportFormat === card.value;
+              const isDownloading = exportActionKey === `download:${card.value}`;
+              const isPreviewing = exportActionKey === `preview:${card.value}`;
+              const isCopying = exportActionKey === `copy:${card.value}`;
+
+              return (
+                <div
+                  key={card.value}
+                  onClick={() => setExportFormat(card.value)}
+                  className={cn(
+                    'group rounded-2xl overflow-hidden bg-white dark:bg-zinc-900 border transition-all flex flex-col justify-between shadow-[0_2px_8px_rgba(18,18,18,0.04)] hover:shadow-[0_8px_22px_rgba(18,18,18,0.08)] hover:-translate-y-0.5',
+                    isSelected
+                      ? 'border-stone-400/90 dark:border-zinc-600'
+                      : 'border-[#E6E3DD] dark:border-zinc-800',
+                  )}
+                >
+                  <div>
+                    {/* Cartridge Color-Coded Top Header Band */}
+                    <div
+                      className={cn(
+                        'px-4 py-2.5 flex items-center justify-between text-[10px] font-mono uppercase tracking-[0.12em] text-white/95',
+                        card.headerBg,
+                      )}
+                    >
+                      <span>{card.slotCode}</span>
+                      <span className="opacity-85">{card.slotType}</span>
+                    </div>
+
+                    {/* Cartridge Faceplate Body */}
+                    <div className="p-4 sm:p-5 space-y-3.5">
+                      <div>
+                        <div className="text-[28px] font-bold font-mono tracking-tight leading-none text-stone-900 dark:text-zinc-100">
+                          {card.formatLabel}
+                        </div>
+                        <div className="mt-2.5 text-[13px] font-semibold text-stone-800 dark:text-zinc-200">
+                          {t(card.shortTitleKey)}
+                        </div>
+                        <div className="mt-0.5 text-[11.5px] text-stone-500 dark:text-zinc-400">
+                          {t(card.appsKey)}
+                        </div>
+                      </div>
+
+                      {/* TXT Plain-Text Order Mini Selector */}
+                      {card.value === 'txt' && (
+                        <div onClick={(e) => e.stopPropagation()}>
+                          <Select
+                            id="export-text-order"
+                            value={exportTextOrder}
+                            options={textOrderOptions}
+                            onValueChange={(val) => {
+                              setExportTextOrder(val as TransferTextOrder);
+                              setExportPreview(null);
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {/* Recessed Live Syntax Preview Strip */}
+                      <div className="rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200/80 dark:border-zinc-800 px-2.5 py-2 font-mono text-[10.5px] text-zinc-600 dark:text-zinc-400 truncate">
+                        {card.sampleCode}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Direct Action Footer Buttons */}
+                  <div
+                    className="px-4 sm:px-5 pb-4 sm:pb-5 pt-0 flex items-center gap-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      loading={isDownloading}
+                      disabled={!exportReady || activeExportBusy}
+                      onClick={() => void handleExportAction('download', card.value)}
+                      className="flex-1 justify-center h-9"
+                    >
+                      {!isDownloading && <Download className="size-3.5" />}
+                      {t('transfer.exportDownloadExt', { ext: card.value })}
+                    </Button>
+
+                    {card.value === 'txt' ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={isCopying}
+                        disabled={!exportReady || activeExportBusy}
+                        onClick={() => void handleExportAction('copy', 'txt')}
+                        className="h-9 px-2.5 shrink-0"
+                        title={t('transfer.exportCopyText')}
+                      >
+                        {!isCopying && <Copy className="size-3.5" />}
+                        <span className="hidden sm:inline">{t('transfer.exportCopyText')}</span>
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={isPreviewing}
+                        disabled={!exportReady || activeExportBusy}
+                        onClick={() => void handleExportAction('preview', card.value)}
+                        className="h-9 px-2.5 shrink-0"
+                        title={t('transfer.previewExport')}
+                      >
+                        {!isPreviewing && <Eye className="size-3.5" />}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
 
           {/* Export Content Preview Box */}
           {exportPreview && (
-            <Card>
-              <CardHeader
-                title={
-                  <span className="inline-flex items-center gap-2 flex-wrap">
-                    <span>{t('transfer.exportPreview')}</span>
-                    <span className="font-mono text-xs font-normal text-slate-500 dark:text-zinc-400">
+            <div className="rounded-2xl overflow-hidden border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs">
+              <div className="px-4 py-3 border-b border-stone-200/80 dark:border-zinc-800 flex items-center justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                  <div className="inline-flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
+                      {t('transfer.exportPreview')}
+                    </span>
+                    <span className="font-mono text-xs text-stone-500 dark:text-zinc-400">
                       {exportPreview.fileName}
                     </span>
-                  </span>
-                }
-                description={
-                  previewLines.truncated
-                    ? t('transfer.showingFirst30Of', { previewLinesTotalLines: previewLines.totalLines, exportPreviewTrackCount: exportPreview.trackCount })
-                    : t('transfer.linesTotalTracks', { previewLinesTotalLines: previewLines.totalLines, exportPreviewTrackCount: exportPreview.trackCount })
-                }
-                action={
-                  <div className="flex items-center gap-2">
-                    <Button variant="secondary" size="xs" onClick={() => void handleCopyPreview()}>
-                      <Copy className="size-3.5" />
-                      {t('transfer.copyAll')}
-                    </Button>
-                    <Button
-                      variant="primary"
-                      size="xs"
-                      onClick={() => {
-                        triggerFileDownload(exportPreview);
-                        onNotify(
-                          t('transfer.downloaded', { exportPreviewFileName: exportPreview.fileName }),
-                        );
-                      }}
-                    >
-                      <Download className="size-3.5" />
-                      {t('transfer.downloadFile')}
-                    </Button>
                   </div>
-                }
-              />
-              <CardBody>
-                <pre className="rounded-xl bg-slate-950 text-slate-100 dark:bg-zinc-950 border border-slate-800 dark:border-zinc-800 p-4 text-xs font-mono leading-relaxed overflow-x-auto max-h-96 overflow-y-auto whitespace-pre">
+                  <div className="text-[11px] text-stone-500 dark:text-zinc-400 mt-0.5">
+                    {previewLines.truncated
+                      ? t('transfer.showingFirst30Of', { previewLinesTotalLines: previewLines.totalLines, exportPreviewTrackCount: exportPreview.trackCount })
+                      : t('transfer.linesTotalTracks', { previewLinesTotalLines: previewLines.totalLines, exportPreviewTrackCount: exportPreview.trackCount })}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button variant="secondary" size="xs" onClick={() => void handleCopyPreview()}>
+                    <Copy className="size-3.5" />
+                    {t('transfer.copyAll')}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    onClick={() => {
+                      triggerFileDownload(exportPreview);
+                      onNotify(
+                        t('transfer.downloaded', { exportPreviewFileName: exportPreview.fileName }),
+                      );
+                    }}
+                  >
+                    <Download className="size-3.5" />
+                    {t('transfer.downloadFile')}
+                  </Button>
+                </div>
+              </div>
+              <div className="p-3 bg-[#16171A]">
+                <pre className="rounded-lg text-stone-200 p-2 text-xs font-mono leading-relaxed overflow-x-auto max-h-96 overflow-y-auto whitespace-pre">
                   {previewLines.text}
                 </pre>
-              </CardBody>
-            </Card>
+              </div>
+            </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Official Embed Video Preview Modal for matched Bilibili / YouTube candidates */}
       <Modal

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -34,29 +34,54 @@ import type {
   NotificationSettings,
   Platform,
   PlatformAccountDto,
-  ReviewItemDto,
-  SyncProgressEvent,
   SyncRuleDto,
   SyncRunDto,
   SystemVersionStatusDto,
 } from '@tunesync/shared';
-import { api } from './api';
+import { api, consumePrefetchedAuthStatus } from './api';
+import { clearSseEvents, pushSseEvent } from './sse-store';
 import { useTheme } from './lib/theme';
 import { localizeAlertMessage, useI18n } from './lib/i18n';
-import { Button, Modal, StatusDot, Textarea, cn } from './components/ui';
+import { Button, Modal, PageSuspenseFallback, StatusDot, Textarea, cn } from './components/ui';
 import { PlatformLogo } from './components/PlatformLogos';
 import { getPlatformLabel } from './components/Badges';
-import { LoginScreen } from './components/LoginScreen';
 import tunesyncLogoSvg from './assets/tunesync-logo.svg';
-import { DashboardPage, clearDashboardHomeCache } from './pages/DashboardPage';
-import { DailyDiscoveryPage, type DailyDiscoverySubTab } from './pages/DailyDiscoveryPage';
-import { LibraryPage, type LibrarySubTab } from './pages/LibraryPage';
-import { AccountsPage } from './pages/AccountsPage';
-import { RulesPage, type RulesSubTab } from './pages/RulesPage';
-import { ReviewsPage } from './pages/ReviewsPage';
-import { DeadTracksPage, type DeadTracksSubTab } from './pages/DeadTracksPage';
-import { PlaylistTransferPage } from './pages/PlaylistTransferPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { clearDashboardHomeCache } from './lib/dashboard-cache';
+import type { DailyDiscoverySubTab } from './pages/DailyDiscoveryPage';
+import type { LibrarySubTab } from './pages/LibraryPage';
+import type { RulesSubTab } from './pages/RulesPage';
+import type { DeadTracksSubTab } from './pages/DeadTracksPage';
+
+const LoginScreen = lazy(() =>
+  import('./components/LoginScreen').then((m) => ({ default: m.LoginScreen })),
+);
+const DashboardPage = lazy(() =>
+  import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
+);
+const DailyDiscoveryPage = lazy(() =>
+  import('./pages/DailyDiscoveryPage').then((m) => ({ default: m.DailyDiscoveryPage })),
+);
+const LibraryPage = lazy(() =>
+  import('./pages/LibraryPage').then((m) => ({ default: m.LibraryPage })),
+);
+const AccountsPage = lazy(() =>
+  import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage })),
+);
+const RulesPage = lazy(() =>
+  import('./pages/RulesPage').then((m) => ({ default: m.RulesPage })),
+);
+const ReviewsPage = lazy(() =>
+  import('./pages/ReviewsPage').then((m) => ({ default: m.ReviewsPage })),
+);
+const DeadTracksPage = lazy(() =>
+  import('./pages/DeadTracksPage').then((m) => ({ default: m.DeadTracksPage })),
+);
+const PlaylistTransferPage = lazy(() =>
+  import('./pages/PlaylistTransferPage').then((m) => ({ default: m.PlaylistTransferPage })),
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
 
 type Tab =
   | 'dashboard'
@@ -210,8 +235,8 @@ export function App() {
   const [accounts, setAccounts] = useState<PlatformAccountDto[]>([]);
   const [rules, setRules] = useState<SyncRuleDto[]>([]);
   const [runs, setRuns] = useState<SyncRunDto[]>([]);
-  const [reviews, setReviews] = useState<ReviewItemDto[]>([]);
   const [actionableReviewCount, setActionableReviewCount] = useState<number>(0);
+  const [syncTickNonce, setSyncTickNonce] = useState<number>(0);
   const [deadTrackStatus, setDeadTrackStatus] = useState<DeadTrackMonitorStatusDto | null>(null);
   const [inboxPendingCount, setInboxPendingCount] = useState<number>(0);
   const [inboxRefreshNonce, setInboxRefreshNonce] = useState<number>(0);
@@ -223,7 +248,6 @@ export function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatusDto | null>(null);
   const [versionStatus, setVersionStatus] = useState<SystemVersionStatusDto | null>(null);
-  const [events, setEvents] = useState<SyncProgressEvent[]>([]);
   const [busyRuleIds, setBusyRuleIds] = useState<Set<string>>(() => new Set());
   const [syncingAll, setSyncingAll] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -269,44 +293,67 @@ export function App() {
     if (status) setDeadTrackStatus(status);
   }, []);
 
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const lastFullRefreshAtRef = useRef<number>(0);
+
   const refreshAll = useCallback(
     async (options: { silent?: boolean } = {}) => {
-      if (!options.silent) setRefreshing(true);
-      try {
-        const [accs, rls, rns, revList, ai, notif, deadStatus, inboxCounts] = await Promise.all([
-          api.getAccounts(),
-          api.getRules(),
-          api.getRuns(),
-          api.getReviewsList({ bucket: 'actionable', page: 1, pageSize: 20 }),
-          api.getAiSettings().catch(() => null),
-          api.getNotificationSettings().catch(() => null),
-          api.getDeadTrackStatus().catch(() => null),
-          api.getInboxCounts().catch(() => null),
-        ]);
-        setAccounts(accs);
-        setRules(rls);
-        setRuns(rns);
-        setReviews(revList.items);
-        setActionableReviewCount(revList.counts.actionable);
-        setAiSettings(ai);
-        setNotificationSettings(notif);
-        setDeadTrackStatus(deadStatus);
-        setInboxPendingCount(inboxCounts?.pendingItems ?? 0);
-      } catch (err) {
-        if (!options.silent) {
-          notify(
-            err instanceof Error
-              ? err.message
-              : tRef.current('app.failedToLoadData'),
-            true,
-          );
-        }
-      } finally {
-        if (!options.silent) setRefreshing(false);
+      if (refreshInFlightRef.current) {
+        return refreshInFlightRef.current;
       }
+      if (!options.silent) setRefreshing(true);
+      const task = (async () => {
+        try {
+          const [accs, rls, rns, revList, deadStatus, inboxCounts] = await Promise.all([
+            api.getAccounts(),
+            api.getRules(),
+            api.getRuns(),
+            api.getReviewsList({ bucket: 'actionable', page: 1, pageSize: 1 }),
+            api.getDeadTrackStatus().catch(() => null),
+            api.getInboxCounts().catch(() => null),
+          ]);
+          setAccounts(accs);
+          setRules(rls);
+          setRuns(rns);
+          setActionableReviewCount(revList.counts.actionable);
+          setDeadTrackStatus(deadStatus);
+          setInboxPendingCount(inboxCounts?.pendingItems ?? 0);
+          lastFullRefreshAtRef.current = Date.now();
+        } catch (err) {
+          if (!options.silent) {
+            notify(
+              err instanceof Error
+                ? err.message
+                : tRef.current('app.failedToLoadData'),
+              true,
+            );
+          }
+        } finally {
+          refreshInFlightRef.current = null;
+          if (!options.silent) setRefreshing(false);
+        }
+      })();
+      refreshInFlightRef.current = task;
+      return task;
     },
     [notify],
   );
+
+  // Lightweight incremental refresh during live sync ticks (skips accounts/settings/dead-tracks/inbox)
+  const refreshSyncLive = useCallback(async () => {
+    try {
+      const [rls, rns, revList] = await Promise.all([
+        api.getRules(),
+        api.getRuns(),
+        api.getReviewsList({ bucket: 'actionable', page: 1, pageSize: 1 }),
+      ]);
+      setRules(rls);
+      setRuns(rns);
+      setActionableReviewCount(revList.counts.actionable);
+    } catch {
+      // ignore transient live-tick errors
+    }
+  }, []);
 
   const isUnlocked = authChecked && (!authStatus?.enabled || authStatus.authenticated);
   const currentUserId = authStatus?.currentUser?.id ?? 'default';
@@ -316,7 +363,6 @@ export function App() {
     setAccounts([]);
     setRules([]);
     setRuns([]);
-    setReviews([]);
     setActionableReviewCount(0);
     setDeadTrackStatus(null);
     setInboxPendingCount(0);
@@ -324,13 +370,12 @@ export function App() {
     setNotificationSettings(null);
     setBusyRuleIds(new Set());
     setSyncingAll(false);
-    setEvents([]);
+    clearSseEvents();
   }, []);
 
   useEffect(() => {
     let active = true;
-    api
-      .getAuthStatus()
+    consumePrefetchedAuthStatus()
       .then((status) => {
         if (!active) return;
         setAuthStatus(status);
@@ -446,17 +491,15 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Auto-refresh silently when switching pages or returning to the browser tab
-  useEffect(() => {
-    if (!isUnlocked) return;
-    refreshAll({ silent: true });
-  }, [isUnlocked, tab, refreshAll]);
-
+  // Throttled silent refresh when returning to the browser tab (at most once per 20s)
   useEffect(() => {
     if (!isUnlocked) return;
     const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        refreshAll({ silent: true });
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastFullRefreshAtRef.current > 20_000
+      ) {
+        void refreshAll({ silent: true });
       }
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -465,31 +508,38 @@ export function App() {
 
   useEffect(() => {
     if (!isUnlocked) return;
-    setEvents([]);
+    clearSseEvents();
     const unsubscribe = api.subscribeProgress((event) => {
       const now = Date.now();
       lastSseAtRef.current = now;
       setSseStatus('connected');
       if (event.type === 'heartbeat') {
-        if (event.message === 'connected') {
-          refreshAll({ silent: true });
+        // Only refresh on true SSE reconnects, not on the initial connect right after login
+        if (
+          event.message === 'connected' &&
+          lastFullRefreshAtRef.current > 0 &&
+          now - lastFullRefreshAtRef.current > 15_000
+        ) {
+          void refreshAll({ silent: true });
         }
         return;
       }
-      // Append chronologically so newest log lines appear at the bottom like a standard terminal
-      setEvents((prev) => [...prev, event].slice(-200));
+      // Append chronologically to external store so high-frequency SSE ticks never re-render App
+      pushSseEvent(event);
 
       if (event.type === 'sync_finished' || event.type === 'sync_error' || event.type === 'sync_started') {
         lastLiveRefreshRef.current = now;
-        refreshAll({ silent: true });
-      } else if (event.type === 'track_processed' && now - lastLiveRefreshRef.current >= 3000) {
-        // Throttled live refresh every 3s during long syncs so Review Queue & counts update in real time
+        setSyncTickNonce((n) => n + 1);
+        void refreshAll({ silent: true });
+      } else if (event.type === 'track_processed' && now - lastLiveRefreshRef.current >= 4000) {
+        // Throttled lightweight refresh every 4s during long syncs
         lastLiveRefreshRef.current = now;
-        refreshAll({ silent: true });
+        void refreshSyncLive();
       }
     });
 
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       if (lastSseAtRef.current > 0 && Date.now() - lastSseAtRef.current > 45_000) {
         setSseStatus('stale');
       }
@@ -499,7 +549,7 @@ export function App() {
       unsubscribe();
       window.clearInterval(timer);
     };
-  }, [isUnlocked, currentUserId, refreshAll]);
+  }, [isUnlocked, currentUserId, refreshAll, refreshSyncLive]);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -523,6 +573,27 @@ export function App() {
       return next;
     });
   };
+
+  const handleInboxCountsChange = useCallback(
+    (c: { pendingItems: number }) => setInboxPendingCount(c.pendingItems),
+    [],
+  );
+  const handleClearInitialVideoUrl = useCallback(
+    () => setTransferVideoTarget((prev) => ({ url: undefined, nonce: prev.nonce })),
+    [],
+  );
+  const handleVersionStatusChange = useCallback((next: SystemVersionStatusDto) => {
+    setVersionStatus(next);
+  }, []);
+  const handleAuthStatusChange = useCallback((next: AuthStatusDto) => {
+    setAuthStatus(next);
+  }, []);
+  const handleAiSettingsSaved = useCallback((saved: AiSettings) => {
+    setAiSettings(saved);
+  }, []);
+  const handleNotifSettingsSaved = useCallback((saved: NotificationSettings) => {
+    setNotificationSettings(saved);
+  }, []);
 
   const handleNavigate = useCallback((nextTab: Tab, options?: NavigateOptions) => {
     setTab(nextTab);
@@ -570,58 +641,77 @@ export function App() {
     [handleNavigate],
   );
 
-  const handleSyncRule = async (ruleId: string) => {
-    setBusyRuleIds((prev) => {
-      if (prev.has(ruleId)) return prev;
-      const next = new Set(prev);
-      next.add(ruleId);
-      return next;
-    });
-    try {
-      const run = await api.syncRule(ruleId, true);
-      await refreshAll();
-      notify(
-        t('app.syncCompletedSummary', {
-          added: run.addedCount,
-          removedPart: run.removedCount
-            ? t('app.syncCompletedRemovedPart', { count: run.removedCount })
-            : '',
-          degraded: run.degradedCount,
-          review: run.reviewCount,
-          notFound: run.notFoundCount,
-        }),
-      );
-    } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), true);
-    } finally {
+  const handleNavigateAccounts = useCallback(() => {
+    handleNavigate('accounts');
+  }, [handleNavigate]);
+
+  const handleExtractChapters = useCallback(
+    (videoUrl: string) => {
+      handleNavigate('transfer', { transferVideoUrl: videoUrl });
+    },
+    [handleNavigate],
+  );
+
+  const handleSyncRule = useCallback(
+    async (ruleId: string) => {
       setBusyRuleIds((prev) => {
-        if (!prev.has(ruleId)) return prev;
+        if (prev.has(ruleId)) return prev;
         const next = new Set(prev);
-        next.delete(ruleId);
+        next.add(ruleId);
         return next;
       });
-    }
-  };
+      try {
+        const run = await api.syncRule(ruleId, true);
+        await refreshAll();
+        notify(
+          tRef.current('app.syncCompletedSummary', {
+            added: run.addedCount,
+            removedPart: run.removedCount
+              ? tRef.current('app.syncCompletedRemovedPart', { count: run.removedCount })
+              : '',
+            degraded: run.degradedCount,
+            review: run.reviewCount,
+            notFound: run.notFoundCount,
+          }),
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), true);
+      } finally {
+        setBusyRuleIds((prev) => {
+          if (!prev.has(ruleId)) return prev;
+          const next = new Set(prev);
+          next.delete(ruleId);
+          return next;
+        });
+      }
+    },
+    [notify, refreshAll],
+  );
 
-  const handleCancelSyncRule = async (ruleId: string) => {
-    try {
-      const res = await api.cancelSyncRule(ruleId);
-      notify(res.message);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), true);
-    }
-  };
+  const handleCancelSyncRule = useCallback(
+    async (ruleId: string) => {
+      try {
+        const res = await api.cancelSyncRule(ruleId);
+        notify(res.message);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [notify],
+  );
 
-  const handleSyncAllRules = async () => {
+  const handleSyncAllRules = useCallback(async () => {
     setSyncingAll(true);
     try {
       const res = await api.syncAllRules();
       await refreshAll();
       notify(
-        t('app.batchSyncCompleted', {
+        tRef.current('app.batchSyncCompleted', {
           started: res.started,
           skippedPart:
-            res.skipped > 0 ? t('app.batchSyncSkippedPart', { count: res.skipped }) : '',
+            res.skipped > 0
+              ? tRef.current('app.batchSyncSkippedPart', { count: res.skipped })
+              : '',
         }),
       );
     } catch (err) {
@@ -629,7 +719,7 @@ export function App() {
     } finally {
       setSyncingAll(false);
     }
-  };
+  }, [notify, refreshAll]);
 
   const deadTrackOpenCount = deadTrackStatus?.summary.open ?? 0;
   const activeRuleIds = new Set<string>([
@@ -718,20 +808,20 @@ export function App() {
         <a
           href={TAB_PATHS.dashboard}
           onClick={(e) => handleLinkClick(e, 'dashboard')}
-          className="flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 rounded-lg"
+          className="flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d85a2b]/40 rounded-lg"
           title={t('app.tunesyncOverview')}
         >
           <img
             src={tunesyncLogoSvg}
             alt="Tunesync"
-            className="size-8 shrink-0 select-none"
+            className="size-8 shrink-0 select-none" decoding="async"
           />
           {!collapsed && (
             <span className="min-w-0">
-              <span className="block text-[15px] font-semibold tracking-tight text-slate-900 dark:text-zinc-100 leading-tight truncate">
+              <span className="block text-[15px] font-semibold tracking-tight text-neutral-900 dark:text-zinc-100 leading-tight truncate">
                 Tunesync
               </span>
-              <span className="block text-[11px] text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+              <span className="block text-[11px] text-neutral-500 dark:text-zinc-400 truncate mt-0.5">
                 {t('app.localCrossPlatformSync')}
               </span>
             </span>
@@ -762,7 +852,7 @@ export function App() {
         {navGroups.map((group) => (
           <div key={group.id} className="space-y-1">
             {!collapsed && (
-              <div className="px-2.5 pb-1 text-xs font-medium text-slate-400 dark:text-zinc-500">
+              <div className="px-2.5 pb-1 text-[11px] font-medium tracking-wide text-neutral-400 dark:text-zinc-500">
                 {group.label}
               </div>
             )}
@@ -778,13 +868,13 @@ export function App() {
                     aria-current={active ? 'page' : undefined}
                     title={collapsed ? item.label : undefined}
                     className={cn(
-                      'w-full flex items-center rounded-lg text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
+                      'w-full flex items-center rounded-xl text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900/20 dark:focus-visible:ring-zinc-100/25',
                       collapsed
                         ? 'justify-center p-2 relative'
                         : 'justify-between gap-2.5 px-2.5 py-1.5',
                       active
-                        ? 'bg-slate-200/80 dark:bg-zinc-800 text-slate-900 dark:text-zinc-100'
-                        : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-200/50 dark:hover:bg-zinc-800/60',
+                        ? 'bg-white dark:bg-zinc-800/90 text-neutral-900 dark:text-zinc-100 shadow-2xs ring-1 ring-neutral-200/80 dark:ring-zinc-700/70'
+                        : 'text-neutral-600 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-zinc-100 hover:bg-neutral-200/55 dark:hover:bg-zinc-800/50',
                     )}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
@@ -792,8 +882,8 @@ export function App() {
                         className={cn(
                           'size-4 shrink-0',
                           active
-                            ? 'text-slate-900 dark:text-zinc-100'
-                            : 'text-slate-500 dark:text-zinc-400',
+                            ? 'text-neutral-900 dark:text-zinc-100'
+                            : 'text-neutral-400 dark:text-zinc-500',
                         )}
                       />
                       {!collapsed && <span className="truncate">{item.label}</span>}
@@ -804,15 +894,15 @@ export function App() {
                         className={cn(
                           'text-[10.5px] px-1.5 py-0.5 rounded-full font-mono shrink-0 leading-none inline-flex items-center gap-1',
                           item.activeSync
-                            ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                            ? 'bg-neutral-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
                             : item.attention
-                              ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300'
-                              : 'bg-white/80 dark:bg-zinc-900/80 text-slate-500 dark:text-zinc-400',
+                              ? 'bg-amber-100/80 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                              : 'bg-neutral-200/65 dark:bg-zinc-900/80 text-neutral-500 dark:text-zinc-400',
                         )}
                       >
                         {item.activeSync && (
                           <span
-                            className="size-1.5 rounded-full bg-blue-500 animate-pulse"
+                            className="size-1.5 rounded-full bg-emerald-400 dark:bg-emerald-600 animate-pulse"
                             aria-hidden="true"
                           />
                         )}
@@ -824,7 +914,7 @@ export function App() {
                       <span
                         className={cn(
                           'absolute top-1.5 right-1.5 size-1.5 rounded-full',
-                          item.activeSync ? 'bg-blue-500 animate-pulse' : 'bg-amber-500',
+                          item.activeSync ? 'bg-neutral-900 dark:bg-zinc-100 animate-pulse' : 'bg-amber-500',
                         )}
                         aria-hidden="true"
                       />
@@ -859,25 +949,27 @@ export function App() {
                   ? t('app.engineReady')
                   : t('app.checkCredentials');
 
+          const jewelToneClass =
+            statusTone === 'info'
+              ? 'ts-braun-jewel-sync animate-pulse'
+              : statusTone === 'success'
+                ? 'ts-braun-jewel-ready'
+                : statusTone === 'warning'
+                  ? 'ts-braun-jewel-warn'
+                  : 'ts-braun-jewel-idle';
+
           if (collapsed) {
             return (
-              <div
-                className="size-9 rounded-lg bg-slate-200/70 dark:bg-zinc-800 grid place-items-center"
+              <button
+                type="button"
+                onClick={() => handleNavigate('accounts')}
+                className="ts-braun-module size-10 rounded-xl grid place-items-center cursor-pointer transition-transform active:scale-95"
                 title={t('app.accountsActiveRulesEnabled', { statusTitle, activeAccountsCount, accountsLength: accounts.length, enabledRulesCount, rulesLength: rules.length })}
               >
-                <span
-                  className={cn(
-                    'size-2 rounded-full',
-                    statusTone === 'info'
-                      ? 'bg-blue-500 animate-pulse'
-                      : statusTone === 'success'
-                        ? 'bg-emerald-500'
-                        : statusTone === 'warning'
-                          ? 'bg-amber-500'
-                          : 'bg-slate-400 dark:bg-zinc-500',
-                  )}
-                />
-              </div>
+                <span className="ts-braun-jewel-bezel" aria-hidden="true">
+                  <span className={cn('ts-braun-jewel', jewelToneClass)} />
+                </span>
+              </button>
             );
           }
 
@@ -902,143 +994,169 @@ export function App() {
           );
 
           return (
-            <div className="rounded-xl bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 shadow-2xs overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setStatusCardExpanded((prev) => !prev)}
-                aria-expanded={statusCardExpanded}
-                className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50/80 dark:hover:bg-zinc-800/50 transition-colors cursor-pointer"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={cn(
-                      'size-2 rounded-full shrink-0',
-                      statusTone === 'info'
-                        ? 'bg-blue-500 animate-pulse'
-                        : statusTone === 'success'
-                          ? 'bg-emerald-500'
-                          : statusTone === 'warning'
-                            ? 'bg-amber-500'
-                            : 'bg-slate-400 dark:bg-zinc-500',
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span className="text-xs font-medium text-slate-900 dark:text-zinc-100 truncate">
-                    {statusTitle}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span
-                    className={cn(
-                      'text-[10.5px] font-mono px-1.5 py-0.5 rounded-md leading-none',
-                      runningCount > 0
-                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                        : 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400',
-                    )}
-                  >
-                    {runningCount > 0
-                      ? t('app.running', { runningCount })
-                      : t('app.rules', { enabledRulesCount, rulesLength: rules.length })}
-                  </span>
-                  <ChevronDown
-                    className={cn(
-                      'size-3.5 text-slate-400 dark:text-zinc-500 transition-transform duration-200',
-                      statusCardExpanded && 'rotate-180',
-                    )}
-                    aria-hidden="true"
-                  />
-                </div>
-              </button>
+            <div className="space-y-2">
+              <div className="ts-braun-module rounded-2xl overflow-hidden">
+                {/* Corner micro-screws */}
+                <span className="ts-braun-screw absolute top-2 left-2 z-10" aria-hidden="true" />
+                <span className="ts-braun-screw absolute top-2 right-2 z-10" aria-hidden="true" />
+                {statusCardExpanded && (
+                  <>
+                    <span className="ts-braun-screw absolute bottom-2 left-2 z-10" aria-hidden="true" />
+                    <span className="ts-braun-screw absolute bottom-2 right-2 z-10" aria-hidden="true" />
+                  </>
+                )}
 
-              {statusCardExpanded && (
-                <div className="px-3 pb-2.5 space-y-2.5">
-                  <a
-                    href={TAB_PATHS.accounts}
-                    onClick={(e) => handleLinkClick(e, 'accounts')}
-                    className="block w-full text-left pt-2 border-t border-slate-100 dark:border-zinc-800/80 space-y-2 group cursor-pointer"
-                    title={t('app.clickToManageConnected')}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-500 dark:text-zinc-400 group-hover:text-slate-700 dark:group-hover:text-zinc-300 transition-colors">
-                        {t('app.connected')}
-                      </span>
-                      <span
-                        className={cn(
-                          'text-[11px] font-mono shrink-0',
-                          allHealthy
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : accounts.length > 0
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-slate-400 dark:text-zinc-500',
-                        )}
-                      >
-                        {accounts.length > 0
-                          ? t('app.active', { activeAccountsCount, accountsLength: accounts.length })
-                          : t('app.connect')}
-                      </span>
-                    </div>
+                {/* Subtle Braun micro-grille dots (top-right margin) */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-[6px] right-4 grid grid-cols-6 gap-[2px] opacity-25 dark:opacity-20"
+                >
+                  {Array.from({ length: 12 }).map((_, idx) => (
+                    <span key={idx} className="size-[1.5px] rounded-full bg-stone-500 dark:bg-zinc-400" />
+                  ))}
+                </span>
 
-                    {connectedPlatforms.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {connectedPlatforms.map((platform) => {
-                          const matched = accounts.filter((a) => a.platform === platform);
-                          const healthy = matched.every((a) => a.healthStatus === 'ACTIVE');
-                          const platformLabel = getPlatformLabel(platform, isEn);
-                          const tip = healthy
-                            ? t('app.active2', { platformLabel, matchedLength: matched.length })
-                            : t('app.credentialIssue', { platformLabel, matchedLength: matched.length });
-                          return (
-                            <div
-                              key={platform}
-                              title={tip}
-                              className="relative size-6 rounded-md grid place-items-center border bg-slate-50 dark:bg-zinc-800/70 border-slate-200/80 dark:border-zinc-700/80"
-                            >
-                              <PlatformLogo platform={platform} className="size-3.5" />
-                              <span
-                                className={cn(
-                                  'absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-2 ring-white dark:ring-zinc-900',
-                                  healthy ? 'bg-emerald-500' : 'bg-amber-500',
-                                )}
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </a>
-
-                  <div className="pt-2 border-t border-slate-100 dark:border-zinc-800/80 space-y-1">
-                    <div className="flex items-center justify-between gap-2 min-w-0 text-[10.5px]">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          try {
-                            window.sessionStorage.setItem('tunesync_settings_tab', 'about');
-                          } catch {
-                            // ignore
-                          }
-                          handleNavigate('settings');
-                        }}
-                        className="inline-flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 transition-colors cursor-pointer min-w-0 max-w-full"
-                        title={t('version.aboutTitle')}
-                      >
-                        <span className="font-mono truncate">
-                          v{versionStatus?.currentVersion ?? '1.0.0-beta.8'}
-                        </span>
-                        {versionStatus?.hasUpdate && versionStatus.latestVersion && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium leading-none shrink-0">
-                            <ArrowUpCircle className="size-2.5" aria-hidden="true" />
-                            {versionStatus.latestVersion}
-                          </span>
-                        )}
-                      </button>
-                    </div>
-                    <div className="text-[10px] leading-tight text-slate-400 dark:text-zinc-500 truncate">
-                      {t('version.sidebarCopyright')}
-                    </div>
+                <button
+                  type="button"
+                  onClick={() => setStatusCardExpanded((prev) => !prev)}
+                  aria-expanded={statusCardExpanded}
+                  className={cn(
+                    'w-full px-3 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer hover:bg-stone-50/70 dark:hover:bg-white/[0.03]',
+                    statusCardExpanded ? 'pt-3.5 pb-2.5' : 'py-3',
+                  )}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="ts-braun-jewel-bezel shrink-0" aria-hidden="true">
+                      <span className={cn('ts-braun-jewel', jewelToneClass)} />
+                    </span>
+                    <span className="text-[12.5px] font-semibold tracking-tight text-stone-900 dark:text-zinc-100 truncate">
+                      {statusTitle}
+                    </span>
                   </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={cn(
+                        'text-[10px] font-mono font-medium px-1.5 py-0.5 rounded-md leading-none border',
+                        runningCount > 0
+                          ? 'bg-stone-900 text-white border-stone-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100'
+                          : 'bg-[#f2f2f0] dark:bg-zinc-900/90 text-stone-600 dark:text-zinc-400 border-stone-200/90 dark:border-zinc-700/80 shadow-[inset_0_1px_1px_rgba(28,25,23,0.04)] dark:shadow-none',
+                      )}
+                    >
+                      {runningCount > 0
+                        ? t('app.running', { runningCount })
+                        : t('app.rules', { enabledRulesCount, rulesLength: rules.length })}
+                    </span>
+                    <ChevronDown
+                      className={cn(
+                        'size-3.5 text-stone-400 dark:text-zinc-400 transition-transform duration-200',
+                        statusCardExpanded && 'rotate-180',
+                      )}
+                      aria-hidden="true"
+                    />
+                  </div>
+                </button>
+
+                {statusCardExpanded && (
+                  <div className="px-2.5 pb-3.5">
+                    <a
+                      href={TAB_PATHS.accounts}
+                      onClick={(e) => handleLinkClick(e, 'accounts')}
+                      className="ts-braun-bay block w-full text-left rounded-xl p-2.5 space-y-2.5 group cursor-pointer transition-colors"
+                      title={t('app.clickToManageConnected')}
+                    >
+                      <div className="flex items-center justify-between gap-2 px-0.5">
+                        <span className="text-[11px] font-medium text-neutral-500 dark:text-zinc-400 group-hover:text-neutral-800 dark:group-hover:text-zinc-200 transition-colors">
+                          {t('app.connected')}
+                        </span>
+                        <span
+                          className={cn(
+                            'text-[11px] font-mono font-medium tabular-nums shrink-0',
+                            allHealthy
+                              ? 'text-neutral-700 dark:text-zinc-200'
+                              : accounts.length > 0
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-neutral-400 dark:text-zinc-500',
+                          )}
+                        >
+                          {accounts.length > 0
+                            ? t('app.active', { activeAccountsCount, accountsLength: accounts.length })
+                            : t('app.connect')}
+                        </span>
+                      </div>
+
+                      {connectedPlatforms.length > 0 && (
+                        <div className="grid grid-cols-5 gap-1.5">
+                          {connectedPlatforms.map((platform) => {
+                            const matched = accounts.filter((a) => a.platform === platform);
+                            const healthy = matched.every((a) => a.healthStatus === 'ACTIVE');
+                            const platformLabel = getPlatformLabel(platform, isEn);
+                            const tip = healthy
+                              ? t('app.active2', { platformLabel, matchedLength: matched.length })
+                              : t('app.credentialIssue', { platformLabel, matchedLength: matched.length });
+                            return (
+                              <div
+                                key={platform}
+                                title={tip}
+                                className="ts-braun-keycap relative aspect-square rounded-lg grid place-items-center transition-transform duration-150 group-hover:translate-y-[-0.5px]"
+                              >
+                                <PlatformLogo platform={platform} className="size-[17px]" />
+                                {!healthy && (
+                                  <span
+                                    className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-zinc-900"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </a>
+
+                    {/* Subtle Braun micro-grille dots (bottom-left margin) */}
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute bottom-[6px] left-4 grid grid-cols-6 gap-[2px] opacity-25 dark:opacity-20"
+                    >
+                      {Array.from({ length: 12 }).map((_, idx) => (
+                        <span key={idx} className="size-[1.5px] rounded-full bg-stone-500 dark:bg-zinc-400" />
+                      ))}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Quiet engraved version & license footer anchored below module */}
+              <div className="px-1.5 space-y-0.5">
+                <div className="flex items-center justify-between gap-2 min-w-0 text-[10.5px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        window.sessionStorage.setItem('tunesync_settings_tab', 'about');
+                      } catch {
+                        // ignore
+                      }
+                      handleNavigate('settings');
+                    }}
+                    className="inline-flex items-center gap-1.5 text-neutral-500 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-zinc-100 transition-colors cursor-pointer min-w-0 max-w-full"
+                    title={t('version.aboutTitle')}
+                  >
+                    <span className="font-mono truncate">
+                      v{versionStatus?.currentVersion ?? '1.0.0-beta.9'}
+                    </span>
+                    {versionStatus?.hasUpdate && versionStatus.latestVersion && (
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-neutral-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-medium leading-none shrink-0">
+                        <ArrowUpCircle className="size-2.5" aria-hidden="true" />
+                        {versionStatus.latestVersion}
+                      </span>
+                    )}
+                  </button>
                 </div>
-              )}
+                <div className="text-[10px] leading-tight text-neutral-400 dark:text-zinc-500 truncate">
+                  {t('version.sidebarCopyright')}
+                </div>
+              </div>
             </div>
           );
         })()}
@@ -1061,9 +1179,9 @@ export function App() {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 grid place-items-center">
-        <div className="flex items-center gap-2.5 text-xs text-slate-500 dark:text-zinc-400">
-          <RefreshCw className="size-4 animate-spin text-blue-600 dark:text-blue-400" />
+      <div className="min-h-screen bg-[#FAFAFA] dark:bg-zinc-950 grid place-items-center">
+        <div className="flex items-center gap-2.5 text-xs text-stone-500 dark:text-zinc-400">
+          <RefreshCw className="size-4 animate-spin text-stone-700 dark:text-zinc-300" />
           <span>{t('app.connectingToTunesync')}</span>
         </div>
       </div>
@@ -1072,24 +1190,26 @@ export function App() {
 
   if (authStatus?.enabled && !authStatus.authenticated) {
     return (
-      <LoginScreen
-        theme={theme}
-        authStatus={authStatus}
-        versionStatus={versionStatus}
-        onToggleTheme={toggleTheme}
-        onAuthenticated={(nextStatus) => {
-          setAuthStatus(nextStatus);
-        }}
-      />
+      <Suspense fallback={<PageSuspenseFallback />}>
+        <LoginScreen
+          theme={theme}
+          authStatus={authStatus}
+          versionStatus={versionStatus}
+          onToggleTheme={toggleTheme}
+          onAuthenticated={(nextStatus) => {
+            setAuthStatus(nextStatus);
+          }}
+        />
+      </Suspense>
     );
   }
 
   return (
-    <div className="min-h-screen flex bg-slate-100 dark:bg-zinc-950 text-slate-700 dark:text-zinc-300">
+    <div className="min-h-screen flex bg-[#F3F3F4] dark:bg-[#0B0B0E] text-stone-700 dark:text-zinc-300">
       {/* Desktop Sidebar */}
       <aside
         className={cn(
-          'hidden lg:flex lg:flex-col shrink-0 bg-slate-100 dark:bg-zinc-950 sticky top-0 h-screen transition-[width] duration-200 ease-out overflow-x-hidden',
+          'hidden lg:flex lg:flex-col shrink-0 bg-[#F3F3F4] dark:bg-[#0B0B0E] sticky top-0 h-screen transition-[width] duration-200 ease-out overflow-x-hidden',
           sidebarCollapsed ? 'w-[68px]' : 'w-60 xl:w-64',
         )}
       >
@@ -1100,13 +1220,13 @@ export function App() {
       {mobileNavOpen && (
         <>
           <div
-            className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[2px] lg:hidden animate-ts-backdrop"
+            className="fixed inset-0 z-40 bg-neutral-950/40 backdrop-blur-[2px] lg:hidden animate-ts-backdrop"
             onClick={() => setMobileNavOpen(false)}
             aria-hidden="true"
           />
           <aside
             aria-label={t('app.mobileNavigation')}
-            className="fixed inset-y-0 left-0 z-40 w-[264px] max-w-[82%] bg-slate-100 dark:bg-zinc-950 shadow-2xl flex flex-col lg:hidden animate-ts-drawer"
+            className="fixed inset-y-0 left-0 z-40 w-[264px] max-w-[82%] bg-[#F3F3F4] dark:bg-[#0B0B0E] shadow-2xl flex flex-col lg:hidden animate-ts-drawer"
           >
             {renderNavContent(false)}
           </aside>
@@ -1114,9 +1234,9 @@ export function App() {
       )}
 
       {/* Inset Workspace Canvas */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-slate-50 dark:bg-[#111114] lg:my-2 lg:mr-2 lg:rounded-2xl">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#FAFAFA] dark:bg-[#111113] lg:my-2 lg:mr-2 lg:rounded-2xl lg:ring-1 lg:ring-neutral-200/80 dark:lg:ring-zinc-800/75">
         {/* Sticky Translucent Topbar */}
-        <header className="sticky top-0 z-30 min-h-[52px] lg:min-h-14 bg-slate-50/90 dark:bg-[#111114]/90 backdrop-blur-md flex items-center justify-between gap-2 px-4 py-2.5 lg:px-8 lg:rounded-t-2xl shrink-0 border-b border-slate-200/70 dark:border-zinc-800/70 lg:border-b-0">
+        <header className="sticky top-0 z-30 min-h-[52px] lg:min-h-14 bg-[#FAFAFA]/90 dark:bg-[#111113]/90 backdrop-blur-md flex items-center justify-between gap-2 px-4 py-2.5 lg:px-8 lg:rounded-t-2xl shrink-0 border-b border-stone-200/70 dark:border-zinc-800/70 lg:border-b-0">
           <div className="flex items-center gap-2 min-w-0">
             <Button
               variant="ghost"
@@ -1161,12 +1281,12 @@ export function App() {
               <a
                 href={TAB_PATHS.dashboard}
                 onClick={(e) => handleLinkClick(e, 'dashboard')}
-                className="hidden sm:inline text-slate-400 dark:text-zinc-500 hover:text-slate-900 dark:hover:text-zinc-100"
+                className="hidden sm:inline text-stone-400 dark:text-zinc-500 hover:text-stone-900 dark:hover:text-zinc-100 transition-colors"
               >
                 Tunesync
               </a>
-              <ChevronRight className="size-3.5 text-slate-300 dark:text-zinc-600 hidden sm:inline shrink-0" />
-              <span className="font-medium text-slate-900 dark:text-zinc-100 truncate">
+              <ChevronRight className="size-3.5 text-stone-300 dark:text-zinc-600 hidden sm:inline shrink-0" />
+              <span className="font-medium text-stone-900 dark:text-zinc-100 truncate">
                 {currentNav.label}
               </span>
             </nav>
@@ -1184,7 +1304,7 @@ export function App() {
                   }
                   handleNavigate('settings');
                 }}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-950/80 border border-blue-200/80 dark:border-blue-800/70 text-xs font-medium text-blue-700 dark:text-blue-300 transition-colors cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg bg-stone-100 hover:bg-stone-200/80 dark:bg-zinc-800/80 dark:hover:bg-zinc-800 border border-stone-200/90 dark:border-zinc-700/80 text-xs font-medium text-stone-800 dark:text-zinc-200 transition-colors cursor-pointer"
                 title={t('version.updateAvailable', { version: versionStatus.latestVersion })}
               >
                 <ArrowUpCircle className="size-3.5 shrink-0" aria-hidden="true" />
@@ -1241,7 +1361,7 @@ export function App() {
               onClick={toggleLocale}
               aria-label={t('common.switchLanguageAria')}
               title={t('common.switchLanguageAria')}
-              className="h-8 px-2 gap-1.5 text-xs font-medium text-slate-600 dark:text-zinc-300"
+              className="h-8 px-2 gap-1.5 text-xs font-medium text-stone-600 dark:text-zinc-300"
             >
               <Languages className="size-3.5 shrink-0" aria-hidden="true" />
               <span>{t('common.langBadge')}</span>
@@ -1268,10 +1388,10 @@ export function App() {
 
             {authStatus?.multiUserEnabled && authStatus.currentUser && (
               <span
-                className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 border border-slate-200/80 dark:border-zinc-700/80"
+                className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium bg-white/90 dark:bg-zinc-800/80 text-stone-700 dark:text-zinc-200 border border-stone-200/85 dark:border-zinc-700/80"
                 title={`@${authStatus.currentUser.username}`}
               >
-                <User className="size-3.5 text-blue-600 dark:text-blue-400" />
+                <User className="size-3.5 text-stone-500 dark:text-zinc-400" />
                 <span className="max-w-[100px] truncate">{authStatus.currentUser.displayName}</span>
               </span>
             )}
@@ -1297,119 +1417,113 @@ export function App() {
             key={`${currentUserId}:${tab}`}
             className="w-full max-w-[90rem] mx-auto space-y-6 lg:space-y-8 animate-ts-page"
           >
-            {tab === 'dashboard' && (
-              <DashboardPage
-                currentUserId={currentUserId}
-                accounts={accounts}
-                rules={rules}
-                runs={runs}
-                reviews={reviews}
-                events={events}
-                deadTrackStatus={deadTrackStatus}
-                onClearEvents={() => setEvents([])}
-                onSyncRule={handleSyncRule}
-                onCancelSyncRule={handleCancelSyncRule}
-                onSyncAllRules={handleSyncAllRules}
-                syncingAll={syncingAll}
-                onNavigate={handleNavigate}
-                onNotify={notify}
-                busyRuleIds={busyRuleIds}
-              />
-            )}
-            {tab === 'daily-discovery' && (
-              <DailyDiscoveryPage
-                accounts={accounts}
-                rules={rules}
-                onNotify={notify}
-                initialTab={dailyDiscoveryTarget.tab}
-                initialTodayView={dailyDiscoveryTarget.todayView}
-                initialTabNonce={dailyDiscoveryTarget.nonce}
-              />
-            )}
-            {tab === 'library' && (
-              <LibraryPage
-                accounts={accounts}
-                rules={rules}
-                onNotify={notify}
-                onRefresh={refreshAll}
-                onNavigateAccounts={() => handleNavigate('accounts')}
-                onExtractChapters={(videoUrl) =>
-                  handleNavigate('transfer', { transferVideoUrl: videoUrl })
-                }
-                initialTab={librarySubTabTarget.tab}
-                initialTabNonce={librarySubTabTarget.nonce}
-              />
-            )}
-            {tab === 'accounts' && (
-              <AccountsPage accounts={accounts} onRefresh={refreshAll} onNotify={notify} />
-            )}
-            {tab === 'rules' && (
-              <RulesPage
-                accounts={accounts}
-                rules={rules}
-                runs={runs}
-                events={events}
-                onClearEvents={() => setEvents([])}
-                onRefresh={refreshAll}
-                onNotify={notify}
-                onSyncRule={handleSyncRule}
-                onCancelSyncRule={handleCancelSyncRule}
-                onSyncAllRules={handleSyncAllRules}
-                syncingAll={syncingAll}
-                busyRuleIds={busyRuleIds}
-                initialTab={rulesSubTabTarget.tab}
-                initialTabNonce={rulesSubTabTarget.nonce}
-              />
-            )}
-            {tab === 'reviews' && (
-              <ReviewsPage
-                reviews={reviews}
-                rules={rules}
-                onRefresh={refreshAll}
-                onNotify={notify}
-              />
-            )}
-            {tab === 'dead-tracks' && (
-              <DeadTracksPage
-                accounts={accounts}
-                rules={rules}
-                initialStatus={deadTrackStatus}
-                onNotify={notify}
-                onRefreshBadge={refreshDeadTrackBadge}
-                onRefreshGlobal={refreshAll}
-                onNavigateAccounts={() => handleNavigate('accounts')}
-                initialTab={deadTracksTarget.tab}
-                initialTabNonce={deadTracksTarget.nonce}
-                openScheduleNonce={deadTracksTarget.scheduleNonce}
-              />
-            )}
-            {tab === 'transfer' && (
-              <PlaylistTransferPage
-                accounts={accounts}
-                onNotify={notify}
-                initialVideoUrl={transferVideoTarget.url}
-                initialVideoNonce={transferVideoTarget.nonce}
-                onClearInitialVideoUrl={() =>
-                  setTransferVideoTarget((prev) => ({ url: undefined, nonce: prev.nonce }))
-                }
-                inboxRefreshNonce={inboxRefreshNonce}
-                onInboxCountsChange={(c) => setInboxPendingCount(c.pendingItems)}
-              />
-            )}
-            {tab === 'settings' && (
-              <SettingsPage
-                initialSettings={aiSettings}
-                initialNotificationSettings={notificationSettings}
-                authStatus={authStatus}
-                versionStatus={versionStatus}
-                onVersionStatusChange={(next) => setVersionStatus(next)}
-                onAuthStatusChange={(next) => setAuthStatus(next)}
-                onSaved={(saved) => setAiSettings(saved)}
-                onNotificationSaved={(saved) => setNotificationSettings(saved)}
-                onRefreshAll={refreshAll}
-                onNotify={notify}
-              />
-            )}
+            <Suspense fallback={<PageSuspenseFallback />}>
+              {tab === 'dashboard' && (
+                <DashboardPage
+                  currentUserId={currentUserId}
+                  accounts={accounts}
+                  rules={rules}
+                  runs={runs}
+                  actionableReviewCount={actionableReviewCount}
+                  deadTrackStatus={deadTrackStatus}
+                  onSyncRule={handleSyncRule}
+                  onCancelSyncRule={handleCancelSyncRule}
+                  onSyncAllRules={handleSyncAllRules}
+                  syncingAll={syncingAll}
+                  onNavigate={handleNavigate}
+                  onNotify={notify}
+                  busyRuleIds={busyRuleIds}
+                />
+              )}
+              {tab === 'daily-discovery' && (
+                <DailyDiscoveryPage
+                  accounts={accounts}
+                  rules={rules}
+                  onNotify={notify}
+                  initialTab={dailyDiscoveryTarget.tab}
+                  initialTodayView={dailyDiscoveryTarget.todayView}
+                  initialTabNonce={dailyDiscoveryTarget.nonce}
+                />
+              )}
+              {tab === 'library' && (
+                <LibraryPage
+                  accounts={accounts}
+                  rules={rules}
+                  onNotify={notify}
+                  onRefresh={refreshAll}
+                  onNavigateAccounts={handleNavigateAccounts}
+                  onExtractChapters={handleExtractChapters}
+                  initialTab={librarySubTabTarget.tab}
+                  initialTabNonce={librarySubTabTarget.nonce}
+                />
+              )}
+              {tab === 'accounts' && (
+                <AccountsPage accounts={accounts} onRefresh={refreshAll} onNotify={notify} />
+              )}
+              {tab === 'rules' && (
+                <RulesPage
+                  accounts={accounts}
+                  rules={rules}
+                  runs={runs}
+                  onRefresh={refreshAll}
+                  onNotify={notify}
+                  onSyncRule={handleSyncRule}
+                  onCancelSyncRule={handleCancelSyncRule}
+                  onSyncAllRules={handleSyncAllRules}
+                  syncingAll={syncingAll}
+                  busyRuleIds={busyRuleIds}
+                  initialTab={rulesSubTabTarget.tab}
+                  initialTabNonce={rulesSubTabTarget.nonce}
+                />
+              )}
+              {tab === 'reviews' && (
+                <ReviewsPage
+                  syncTickNonce={syncTickNonce}
+                  rules={rules}
+                  onRefresh={refreshAll}
+                  onNotify={notify}
+                />
+              )}
+              {tab === 'dead-tracks' && (
+                <DeadTracksPage
+                  accounts={accounts}
+                  rules={rules}
+                  initialStatus={deadTrackStatus}
+                  onNotify={notify}
+                  onRefreshBadge={refreshDeadTrackBadge}
+                  onRefreshGlobal={refreshAll}
+                  onNavigateAccounts={handleNavigateAccounts}
+                  initialTab={deadTracksTarget.tab}
+                  initialTabNonce={deadTracksTarget.nonce}
+                  openScheduleNonce={deadTracksTarget.scheduleNonce}
+                />
+              )}
+              {tab === 'transfer' && (
+                <PlaylistTransferPage
+                  accounts={accounts}
+                  onNotify={notify}
+                  initialVideoUrl={transferVideoTarget.url}
+                  initialVideoNonce={transferVideoTarget.nonce}
+                  onClearInitialVideoUrl={handleClearInitialVideoUrl}
+                  inboxRefreshNonce={inboxRefreshNonce}
+                  onInboxCountsChange={handleInboxCountsChange}
+                />
+              )}
+              {tab === 'settings' && (
+                <SettingsPage
+                  initialSettings={aiSettings}
+                  initialNotificationSettings={notificationSettings}
+                  authStatus={authStatus}
+                  versionStatus={versionStatus}
+                  onVersionStatusChange={handleVersionStatusChange}
+                  onAuthStatusChange={handleAuthStatusChange}
+                  onSaved={handleAiSettingsSaved}
+                  onNotificationSaved={handleNotifSettingsSaved}
+                  onRefreshAll={refreshAll}
+                  onNotify={notify}
+                />
+              )}
+            </Suspense>
           </div>
         </main>
       </div>
@@ -1496,7 +1610,7 @@ export function App() {
           aria-live="polite"
           className="fixed top-16 right-4 z-50 max-w-sm w-[calc(100vw-2rem)] sm:w-auto animate-ts-toast"
         >
-          <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 shadow-lg rounded-xl px-4 py-3 flex items-center gap-3">
+          <div className="bg-white dark:bg-zinc-900 border border-stone-200/90 dark:border-zinc-700 shadow-lg rounded-2xl px-4 py-3 flex items-center gap-3">
             {toast.isError ? (
               <AlertCircle
                 className="size-4 text-rose-600 dark:text-rose-400 shrink-0"
@@ -1504,11 +1618,11 @@ export function App() {
               />
             ) : (
               <CheckCircle2
-                className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0"
+                className="size-4 text-emerald-700 dark:text-emerald-400 shrink-0"
                 aria-hidden="true"
               />
             )}
-            <span className="text-[13px] font-medium text-slate-900 dark:text-zinc-100 flex-1 min-w-0 break-words">
+            <span className="text-[13px] font-medium text-stone-900 dark:text-zinc-100 flex-1 min-w-0 break-words">
               {toast.msg}
             </span>
             <Button

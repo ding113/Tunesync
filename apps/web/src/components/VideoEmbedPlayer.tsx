@@ -2,6 +2,7 @@ import { ExternalLink, X } from 'lucide-react';
 import { PlatformLogo } from './PlatformLogos';
 import { Button, cn } from './ui';
 import { useI18n } from '../lib/i18n';
+import { toSafeHttpUrl } from '../lib/safe-url';
 
 export interface VideoEmbedTarget {
   platform: 'bilibili' | 'youtube';
@@ -57,7 +58,8 @@ export function getOfficialVideoWatchUrl(target: {
   partNumber?: number;
   startSec?: number;
 }): string {
-  if (target.externalUrl) return target.externalUrl;
+  const safeExternal = toSafeHttpUrl(target.externalUrl);
+  if (safeExternal) return safeExternal;
   if (target.platform === 'bilibili') {
     const base = `https://www.bilibili.com/video/${encodeURIComponent(target.videoId.trim())}`;
     const qs = new URLSearchParams();
@@ -76,40 +78,76 @@ export function VideoEmbedPlayer({
   target,
   onClose,
   compact = false,
+  frameless = false,
   className,
 }: {
   target: VideoEmbedTarget;
   onClose?: () => void;
   compact?: boolean;
+  frameless?: boolean;
   className?: string;
 }) {
   const { t } = useI18n();
   const embedUrl = buildOfficialVideoEmbedUrl(target);
   const watchUrl = getOfficialVideoWatchUrl(target);
 
+  if (frameless) {
+    return (
+      <div
+        className={cn(
+          'group/embed relative w-full bg-black overflow-hidden',
+          compact ? 'aspect-[16/8.5] max-h-[300px]' : 'aspect-video',
+          className,
+        )}
+      >
+        <iframe
+          key={embedUrl}
+          src={embedUrl}
+          title={target.title}
+          className="absolute inset-0 size-full border-0"
+          sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+          referrerPolicy="strict-origin-when-cross-origin"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowFullScreen
+        />
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('common.close')}
+            title={t('common.close')}
+            className="absolute top-3 right-3 z-10 size-8 rounded-full bg-black/60 hover:bg-black/80 text-white/90 hover:text-white backdrop-blur-md border border-white/15 inline-grid place-items-center opacity-0 group-hover/embed:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+          >
+            <X className="size-4" />
+          </button>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       className={cn(
-        'rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs animate-ts-panel',
+        'rounded-xl border border-stone-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs animate-ts-panel',
         className,
       )}
     >
-      <div className="px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-zinc-950/60">
+      <div className="px-3.5 py-2 border-b border-stone-100 dark:border-zinc-800 flex items-center justify-between gap-2 bg-white dark:bg-zinc-900">
         <div className="flex items-center gap-2 min-w-0">
           <PlatformLogo platform={target.platform} className="size-4 shrink-0" />
           {target.badgeText && (
-            <span className="px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300 shrink-0">
+            <span className="px-1.5 py-0.5 rounded text-[10.5px] font-mono font-medium bg-stone-100 text-[#c94a22] dark:bg-zinc-800 dark:text-[#e86b3c] shrink-0">
               {target.badgeText}
             </span>
           )}
           <span
-            className="text-xs font-medium text-slate-900 dark:text-zinc-100 truncate"
+            className="text-xs font-medium text-[#141413] dark:text-zinc-100 truncate"
             title={target.title}
           >
             {target.title}
           </span>
           {target.creatorName && (
-            <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-zinc-400 truncate shrink-0 max-w-[160px]">
+            <span className="hidden sm:inline text-[11px] text-stone-400 dark:text-zinc-400 truncate shrink-0 max-w-[160px]">
               · {target.creatorName}
             </span>
           )}
@@ -120,7 +158,7 @@ export function VideoEmbedPlayer({
             href={watchUrl}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11.5px] font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11.5px] font-medium text-stone-500 dark:text-zinc-300 hover:text-[#141413] hover:bg-stone-100 dark:hover:bg-zinc-800 transition-colors"
           >
             <ExternalLink className="size-3" aria-hidden="true" />
             <span className="hidden sm:inline">{t('videoLibrary.openVideo')}</span>
@@ -142,7 +180,7 @@ export function VideoEmbedPlayer({
 
       <div
         className={cn(
-          'relative w-full bg-slate-950',
+          'relative w-full bg-black',
           compact ? 'aspect-[16/8.5] max-h-[300px]' : 'aspect-video',
         )}
       >
@@ -151,15 +189,11 @@ export function VideoEmbedPlayer({
           src={embedUrl}
           title={target.title}
           className="absolute inset-0 size-full border-0"
+          sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
           referrerPolicy="strict-origin-when-cross-origin"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
           allowFullScreen
         />
-      </div>
-
-      <div className="px-3.5 py-1.5 bg-slate-50/50 dark:bg-zinc-950/40 text-[11px] text-slate-400 dark:text-zinc-500 flex items-center justify-between gap-2">
-        <span>{t('videoLibrary.officialEmbedNotice')}</span>
-        <span className="font-mono">{target.videoId}</span>
       </div>
     </div>
   );

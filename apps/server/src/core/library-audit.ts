@@ -29,7 +29,7 @@ import {
 } from '../db/index.js';
 import type { AdapterRegistry } from '../adapters/index.js';
 import type { SyncService } from './sync-engine.js';
-import { DEFAULT_USER_ID, getCurrentUserId } from './user-context.js';
+import { DEFAULT_USER_ID, getCurrentUserId, isCurrentUserAdmin } from './user-context.js';
 import {
   classifyTrackByRules,
   normalizeComparable,
@@ -856,7 +856,7 @@ export function dismissLibraryAuditGroups(
   saveDismissedAuditGroupIds(ctx, dismissed);
 
   let learnedAlias = false;
-  if (input.learnArtistAlias) {
+  if (input.learnArtistAlias && isCurrentUserAdmin()) {
     const srcArtist = input.learnArtistAlias.sourceArtist.trim();
     const tgtArtist = input.learnArtistAlias.targetArtist.trim();
     if (
@@ -944,8 +944,6 @@ export async function runLibraryAudit(
   syncService: SyncService,
   query: LibraryAuditQuery,
 ): Promise<LibraryAuditResponseDto> {
-  const allTrackRows = ctx.db.select().from(trackCatalogCache).all();
-  const customAliasLookup = buildAuditAliasLookup(syncService, allTrackRows);
   const dismissedIds = loadDismissedAuditGroupIds(ctx);
 
   // Mode A: Live deep scan of a specific playlist directly from the platform API
@@ -1017,27 +1015,38 @@ export async function runLibraryAudit(
         versionType: TrackVersionType;
       }
     >();
+    const liveAliasSourceRows: Array<{ isrc: string | null; artistsJson: string }> = [];
     if (sourceKeys.length > 0) {
-      const srcRows = ctx.db
-        .select()
-        .from(trackCatalogCache)
-        .where(inArray(trackCatalogCache.cacheKey, sourceKeys))
-        .all();
-      for (const row of srcRows) {
-        const p = parsePlatformSafe(row.platform);
-        if (!p) continue;
-        sourceCacheMap.set(row.cacheKey, {
-          platform: p,
-          trackId: row.trackId,
-          title: row.title,
-          artists: safeParseArtists(row.artistsJson),
-          album: row.album ?? undefined,
-          isrc: row.isrc ?? undefined,
-          durationMs: row.durationMs ?? undefined,
-          versionType: parseVersionTypeSafe(row.versionType),
-        });
+      for (let i = 0; i < sourceKeys.length; i += 500) {
+        const chunk = sourceKeys.slice(i, i + 500);
+        const srcRows = ctx.db
+          .select()
+          .from(trackCatalogCache)
+          .where(inArray(trackCatalogCache.cacheKey, chunk))
+          .all();
+        for (const row of srcRows) {
+          liveAliasSourceRows.push({ isrc: row.isrc, artistsJson: row.artistsJson });
+          const p = parsePlatformSafe(row.platform);
+          if (!p) continue;
+          sourceCacheMap.set(row.cacheKey, {
+            platform: p,
+            trackId: row.trackId,
+            title: row.title,
+            artists: safeParseArtists(row.artistsJson),
+            album: row.album ?? undefined,
+            isrc: row.isrc ?? undefined,
+            durationMs: row.durationMs ?? undefined,
+            versionType: parseVersionTypeSafe(row.versionType),
+          });
+        }
       }
     }
+    for (const t of liveTracks) {
+      if (t.isrc) {
+        liveAliasSourceRows.push({ isrc: t.isrc, artistsJson: JSON.stringify(t.artists) });
+      }
+    }
+    const customAliasLookup = buildAuditAliasLookup(syncService, liveAliasSourceRows);
 
     const bucket: AuditCandidateInput[] = liveTracks.map((t, index) => {
       const cacheKey = `${accountCtx.platform}:${t.trackId}`;
@@ -1075,6 +1084,8 @@ export async function runLibraryAudit(
   }
 
   // Mode B: Instant library & mapping cache audit across synced rules / playlists (strictly user-scoped)
+  const allTrackRows = ctx.db.select().from(trackCatalogCache).all();
+  const customAliasLookup = buildAuditAliasLookup(syncService, allTrackRows);
   const currentUserId = getCurrentUserId();
   const accountRows = ctx.db
     .select()
@@ -1100,7 +1111,10 @@ export async function runLibraryAudit(
   const deadRows =
     userAccountIds.length > 0
       ? ctx.db
-          .select()
+          .select({
+            platform: deadTrackFindings.platform,
+            trackId: deadTrackFindings.trackId,
+          })
           .from(deadTrackFindings)
           .where(
             and(
@@ -1121,6 +1135,15 @@ export async function runLibraryAudit(
   );
   const trackMap = new Map(trackRows.map((t) => [t.cacheKey, t]));
   const deadSet = new Set(deadRows.map((d) => `${d.platform}:${d.trackId}`));
+  const mappingsByRuleId = new Map<string, Array<typeof syncTrackMappings.$inferSelect>>();
+  for (const m of mappingRows) {
+    let list = mappingsByRuleId.get(m.ruleId);
+    if (!list) {
+      list = [];
+      mappingsByRuleId.set(m.ruleId, list);
+    }
+    list.push(m);
+  }
 
   const buckets = new Map<string, AuditCandidateInput[]>();
   const seenInBucket = new Set<string>();
@@ -1142,8 +1165,9 @@ export async function runLibraryAudit(
     const tgtAcc = accountMap.get(rule.targetAccountId);
     if (!srcAcc || !tgtAcc) continue;
 
-    const ruleMappings = mappingRows.filter(
-      (m) => m.ruleId === rule.id && (m.status === 'SYNCED' || m.status === 'DEGRADED'),
+    const mappingsForRule = mappingsByRuleId.get(rule.id) ?? [];
+    const ruleMappings = mappingsForRule.filter(
+      (m) => m.status === 'SYNCED' || m.status === 'DEGRADED',
     );
 
     // 1) Inspect target playlist tracks synced by this rule (paired with source track for mismatch detection!)
@@ -1206,8 +1230,8 @@ export async function runLibraryAudit(
         typeof srcAdapter.removeTracks === 'function' && srcAcc.authMode !== 'public_only';
       const srcBucketKey = `${srcAcc.id}:${rule.sourcePlaylistId}`;
 
-      const allRuleMappings = mappingRows.filter(
-        (m) => m.ruleId === rule.id && m.status !== 'NEEDS_REVIEW' && m.status !== 'IGNORED',
+      const allRuleMappings = mappingsForRule.filter(
+        (m) => m.status !== 'NEEDS_REVIEW' && m.status !== 'IGNORED',
       );
       for (const m of allRuleMappings) {
         const srcRow = trackMap.get(m.sourceTrackKey);
@@ -1317,64 +1341,82 @@ export async function removeLibraryAuditItems(
       await adapter.removeTracks(accountCtx, group.playlistId, uniqueTrackIds);
       removedCount += uniqueTrackIds.length;
 
-      // Clean up open dead track findings for removed tracks
-      for (const trackId of uniqueTrackIds) {
-        ctx.db
-          .delete(deadTrackFindings)
-          .where(
-            and(
-              eq(deadTrackFindings.accountId, group.accountId),
-              eq(deadTrackFindings.playlistId, group.playlistId),
-              eq(deadTrackFindings.trackId, trackId),
-            ),
-          )
-          .run();
-      }
-
-      // Optionally reset/remove sync_track_mappings pointing to the removed tracks
-      // so the next sync run can cleanly re-match the proper original version
-      if (input.resetMappings !== false) {
-        const targetKeys = uniqueTrackIds.map((id) => `${accountCtx.platform}:${id}`);
-        const relatedRules = ctx.db
-          .select({ id: syncRules.id })
-          .from(syncRules)
-          .where(
-            and(
-              eq(syncRules.userId, getCurrentUserId()),
-              eq(syncRules.targetAccountId, group.accountId),
-              eq(syncRules.targetPlaylistId, group.playlistId),
-            ),
-          )
-          .all();
-        const ruleIds = new Set(relatedRules.map((r) => r.id));
-        for (const item of group.items) {
-          if (item.ruleId) ruleIds.add(item.ruleId);
-        }
-
-        const explicitMappingIds = group.items
-          .map((i) => i.mappingId)
-          .filter((id): id is string => Boolean(id));
-        if (explicitMappingIds.length > 0) {
-          const delExplicit = ctx.db
-            .delete(syncTrackMappings)
-            .where(inArray(syncTrackMappings.id, explicitMappingIds))
-            .run();
-          resetMappingsCount += delExplicit.changes;
-        }
-
-        if (ruleIds.size > 0 && targetKeys.length > 0) {
-          const delByTarget = ctx.db
-            .delete(syncTrackMappings)
+      // Clean up open dead track findings and sync_track_mappings in a single transaction,
+      // strictly scoped to rules owned by the current user.
+      const uid = getCurrentUserId();
+      ctx.sqlite.transaction(() => {
+        if (uniqueTrackIds.length > 0) {
+          ctx.db
+            .delete(deadTrackFindings)
             .where(
               and(
-                inArray(syncTrackMappings.ruleId, Array.from(ruleIds)),
-                inArray(syncTrackMappings.targetTrackKey, targetKeys),
+                eq(deadTrackFindings.accountId, group.accountId),
+                eq(deadTrackFindings.playlistId, group.playlistId),
+                inArray(deadTrackFindings.trackId, uniqueTrackIds),
               ),
             )
             .run();
-          resetMappingsCount += delByTarget.changes;
         }
-      }
+
+        if (input.resetMappings !== false) {
+          const targetKeys = uniqueTrackIds.map((id) => `${accountCtx.platform}:${id}`);
+          const allOwnedRules = ctx.db
+            .select({
+              id: syncRules.id,
+              targetAccountId: syncRules.targetAccountId,
+              targetPlaylistId: syncRules.targetPlaylistId,
+            })
+            .from(syncRules)
+            .where(eq(syncRules.userId, uid))
+            .all();
+          const ownedRuleIdSet = new Set(allOwnedRules.map((r) => r.id));
+          const ownedRuleIds = Array.from(ownedRuleIdSet);
+
+          const ruleIds = new Set(
+            allOwnedRules
+              .filter(
+                (r) =>
+                  r.targetAccountId === group.accountId &&
+                  r.targetPlaylistId === group.playlistId,
+              )
+              .map((r) => r.id),
+          );
+          for (const item of group.items) {
+            if (item.ruleId && ownedRuleIdSet.has(item.ruleId)) {
+              ruleIds.add(item.ruleId);
+            }
+          }
+
+          const explicitMappingIds = group.items
+            .map((i) => i.mappingId)
+            .filter((id): id is string => Boolean(id));
+          if (explicitMappingIds.length > 0 && ownedRuleIds.length > 0) {
+            const delExplicit = ctx.db
+              .delete(syncTrackMappings)
+              .where(
+                and(
+                  inArray(syncTrackMappings.id, explicitMappingIds),
+                  inArray(syncTrackMappings.ruleId, ownedRuleIds),
+                ),
+              )
+              .run();
+            resetMappingsCount += delExplicit.changes;
+          }
+
+          if (ruleIds.size > 0 && targetKeys.length > 0) {
+            const delByTarget = ctx.db
+              .delete(syncTrackMappings)
+              .where(
+                and(
+                  inArray(syncTrackMappings.ruleId, Array.from(ruleIds)),
+                  inArray(syncTrackMappings.targetTrackKey, targetKeys),
+                ),
+              )
+              .run();
+            resetMappingsCount += delByTarget.changes;
+          }
+        }
+      })();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       for (const item of group.items) {

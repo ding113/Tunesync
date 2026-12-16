@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { BoundedMap } from './bounded-map.js';
 import { asc, eq } from 'drizzle-orm';
 import type { AuthStatusDto, AuthUserSummaryDto, UserDto, UserRole } from '@tunesync/shared';
 import {
@@ -40,11 +41,35 @@ interface SessionPayload {
   jti: string;
   uid?: string;
   role?: UserRole;
+  tv?: number;
+}
+
+const DUMMY_PASSWORD_HASH =
+  '00112233445566778899aabbccddeeff:' + '0'.repeat(128);
+
+function scryptAsync(
+  password: string,
+  salt: string,
+  keylen: number,
+  options: crypto.ScryptOptions,
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, options, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
 }
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export async function hashPasswordAsync(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = (await scryptAsync(password, salt, 64, { N: 16384, r: 8, p: 1 })).toString('hex');
   return `${salt}:${derived}`;
 }
 
@@ -55,6 +80,24 @@ export function verifyPasswordHash(password: string, storedHash: string): boolea
   if (!salt || !keyHex) return false;
   try {
     const derived = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 });
+    const expected = Buffer.from(keyHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyPasswordHashAsync(
+  password: string,
+  storedHash: string,
+): Promise<boolean> {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex) return false;
+  try {
+    const derived = await scryptAsync(password, salt, 64, { N: 16384, r: 8, p: 1 });
     const expected = Buffer.from(keyHex, 'hex');
     if (derived.length !== expected.length) return false;
     return crypto.timingSafeEqual(derived, expected);
@@ -77,7 +120,11 @@ export function parseCookieValue(cookieHeader: string | undefined, name: string)
     if (idx <= 0) continue;
     const k = part.slice(0, idx).trim();
     if (k === name) {
-      return decodeURIComponent(part.slice(idx + 1).trim());
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return null;
+      }
     }
   }
   return null;
@@ -119,7 +166,8 @@ export class AuthRateLimitError extends Error {
 
 export class AuthManager {
   private cachedConfig: StoredAuthConfig | null = null;
-  private readonly failedAttemptsByIp = new Map<string, number[]>();
+  private readonly failedAttemptsByIp = new BoundedMap<string, number[]>(2_000);
+  private readonly failedAttemptsByUser = new BoundedMap<string, number[]>(2_000);
   private readonly envPassword: string | null;
 
   constructor(
@@ -195,6 +243,7 @@ export class AuthManager {
     ttlSec: number,
     uid = DEFAULT_USER_ID,
     role: UserRole = 'admin',
+    tokenVersion?: number,
   ): { token: string; maxAgeSec: number } {
     const cfg = this.loadConfig();
     const nowSec = Math.floor(Date.now() / 1000);
@@ -205,6 +254,7 @@ export class AuthManager {
       jti: crypto.randomBytes(12).toString('hex'),
       uid,
       role,
+      ...(tokenVersion !== undefined ? { tv: tokenVersion } : {}),
     };
     const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
     const sig = crypto
@@ -261,6 +311,9 @@ export class AuthManager {
     }
     const row = this.ctx.db.select().from(users).where(eq(users.id, uid)).get();
     if (!row || row.disabled) return null;
+    if (payload.tv !== undefined && payload.tv !== (row.tokenVersion ?? 1)) {
+      return null;
+    }
     return {
       id: row.id,
       username: row.username,
@@ -276,7 +329,11 @@ export class AuthManager {
     if (uid === DEFAULT_USER_ID) return true;
     if (!this.isMultiUserEnabled()) return false;
     const row = this.ctx.db.select().from(users).where(eq(users.id, uid)).get();
-    return Boolean(row && !row.disabled);
+    if (!row || row.disabled) return false;
+    if (payload.tv !== undefined && payload.tv !== (row.tokenVersion ?? 1)) {
+      return false;
+    }
+    return true;
   }
 
   verifyRequestCookie(cookieHeader: string | undefined): boolean {
@@ -318,13 +375,42 @@ export class AuthManager {
     }
   }
 
-  private recordFailure(clientIp: string): number {
+  private checkUserRateLimit(userKey: string): void {
+    const now = Date.now();
+    const maxPerUser = RATE_LIMIT_MAX_ATTEMPTS * 3;
+    const attempts = (this.failedAttemptsByUser.get(userKey) ?? []).filter(
+      (ts) => now - ts < RATE_LIMIT_WINDOW_MS,
+    );
+    if (attempts.length > 0) {
+      this.failedAttemptsByUser.set(userKey, attempts);
+    } else {
+      this.failedAttemptsByUser.delete(userKey);
+    }
+    if (attempts.length >= maxPerUser) {
+      const oldest = attempts[0]!;
+      const retryAfterSec = Math.max(1, Math.ceil((RATE_LIMIT_WINDOW_MS - (now - oldest)) / 1000));
+      const mins = Math.max(1, Math.ceil(retryAfterSec / 60));
+      throw new AuthRateLimitError(
+        retryAfterSec,
+        `密码错误次数过多，请等待约 ${mins} 分钟后再试`,
+      );
+    }
+  }
+
+  private recordFailure(clientIp: string, userKey?: string): number {
     const now = Date.now();
     const attempts = (this.failedAttemptsByIp.get(clientIp) ?? []).filter(
       (ts) => now - ts < RATE_LIMIT_WINDOW_MS,
     );
     attempts.push(now);
     this.failedAttemptsByIp.set(clientIp, attempts);
+    if (userKey) {
+      const userAttempts = (this.failedAttemptsByUser.get(userKey) ?? []).filter(
+        (ts) => now - ts < RATE_LIMIT_WINDOW_MS,
+      );
+      userAttempts.push(now);
+      this.failedAttemptsByUser.set(userKey, userAttempts);
+    }
     return Math.max(0, RATE_LIMIT_MAX_ATTEMPTS - attempts.length);
   }
 
@@ -337,6 +423,15 @@ export class AuthManager {
     return verifyPasswordHash(password, cfg.passwordHash);
   }
 
+  private async verifyPasswordInternalAsync(password: string): Promise<boolean> {
+    if (this.envPassword !== null) {
+      return timingSafeStringEquals(password, this.envPassword);
+    }
+    const cfg = this.loadConfig();
+    if (!cfg.passwordHash) return false;
+    return verifyPasswordHashAsync(password, cfg.passwordHash);
+  }
+
   login(
     password: string,
     clientIp: string,
@@ -347,14 +442,17 @@ export class AuthManager {
       return this.issueToken(rememberMe ? REMEMBER_TTL_SEC : DEFAULT_TTL_SEC);
     }
 
-    this.checkRateLimit(clientIp);
     const ttlSec = rememberMe ? REMEMBER_TTL_SEC : DEFAULT_TTL_SEC;
     const normUser = (username ?? '').trim().toLowerCase();
+    const userKey = !this.isMultiUserEnabled() || !normUser || normUser === 'admin' ? 'admin' : normUser;
+
+    this.checkRateLimit(clientIp);
+    this.checkUserRateLimit(userKey);
 
     // Admin login (default when multi-user is off or username is empty / 'admin')
-    if (!this.isMultiUserEnabled() || !normUser || normUser === 'admin') {
+    if (userKey === 'admin') {
       if (!this.verifyPasswordInternal(password)) {
-        const remaining = this.recordFailure(clientIp);
+        const remaining = this.recordFailure(clientIp, userKey);
         if (remaining === 0) {
           throw new AuthRateLimitError(
             Math.ceil(RATE_LIMIT_WINDOW_MS / 1000),
@@ -364,34 +462,98 @@ export class AuthManager {
         throw new Error(`访问密码错误（15 分钟内还可尝试 ${remaining} 次）`);
       }
       this.failedAttemptsByIp.delete(clientIp);
+      this.failedAttemptsByUser.delete(userKey);
       return this.issueToken(ttlSec, DEFAULT_USER_ID, 'admin');
     }
 
-    // Household member login
+    // Household member login (constant-work dummy scrypt to prevent username timing oracle)
     const member = this.ctx.db.select().from(users).where(eq(users.username, normUser)).get();
-    if (!member || member.disabled || !verifyPasswordHash(password, member.passwordHash)) {
-      const remaining = this.recordFailure(clientIp);
+    const passwordOk = verifyPasswordHash(password, member?.passwordHash || DUMMY_PASSWORD_HASH);
+    if (!member || member.disabled || !passwordOk) {
+      const remaining = this.recordFailure(clientIp, userKey);
       if (remaining === 0) {
         throw new AuthRateLimitError(
           Math.ceil(RATE_LIMIT_WINDOW_MS / 1000),
           '密码错误次数过多，已临时锁定 15 分钟',
         );
       }
-      if (member?.disabled) {
-        throw new Error('该成员账号已被停用，请联系管理员');
+      throw new Error(`用户名或密码错误（15 分钟内还可尝试 ${remaining} 次）`);
+    }
+
+    this.failedAttemptsByIp.delete(clientIp);
+    this.failedAttemptsByUser.delete(userKey);
+    return this.issueToken(
+      ttlSec,
+      member.id,
+      member.role === 'admin' ? 'admin' : 'member',
+      member.tokenVersion ?? 1,
+    );
+  }
+
+  async loginAsync(
+    password: string,
+    clientIp: string,
+    rememberMe = true,
+    username?: string,
+  ): Promise<{ token: string; maxAgeSec: number }> {
+    if (!this.isAuthEnabled()) {
+      return this.issueToken(rememberMe ? REMEMBER_TTL_SEC : DEFAULT_TTL_SEC);
+    }
+
+    const ttlSec = rememberMe ? REMEMBER_TTL_SEC : DEFAULT_TTL_SEC;
+    const normUser = (username ?? '').trim().toLowerCase();
+    const userKey = !this.isMultiUserEnabled() || !normUser || normUser === 'admin' ? 'admin' : normUser;
+
+    this.checkRateLimit(clientIp);
+    this.checkUserRateLimit(userKey);
+
+    if (userKey === 'admin') {
+      if (!(await this.verifyPasswordInternalAsync(password))) {
+        const remaining = this.recordFailure(clientIp, userKey);
+        if (remaining === 0) {
+          throw new AuthRateLimitError(
+            Math.ceil(RATE_LIMIT_WINDOW_MS / 1000),
+            '密码错误次数过多，已临时锁定 15 分钟',
+          );
+        }
+        throw new Error(`访问密码错误（15 分钟内还可尝试 ${remaining} 次）`);
+      }
+      this.failedAttemptsByIp.delete(clientIp);
+      this.failedAttemptsByUser.delete(userKey);
+      return this.issueToken(ttlSec, DEFAULT_USER_ID, 'admin');
+    }
+
+    const member = this.ctx.db.select().from(users).where(eq(users.username, normUser)).get();
+    const passwordOk = await verifyPasswordHashAsync(
+      password,
+      member?.passwordHash || DUMMY_PASSWORD_HASH,
+    );
+    if (!member || member.disabled || !passwordOk) {
+      const remaining = this.recordFailure(clientIp, userKey);
+      if (remaining === 0) {
+        throw new AuthRateLimitError(
+          Math.ceil(RATE_LIMIT_WINDOW_MS / 1000),
+          '密码错误次数过多，已临时锁定 15 分钟',
+        );
       }
       throw new Error(`用户名或密码错误（15 分钟内还可尝试 ${remaining} 次）`);
     }
 
     this.failedAttemptsByIp.delete(clientIp);
-    return this.issueToken(ttlSec, member.id, member.role === 'admin' ? 'admin' : 'member');
+    this.failedAttemptsByUser.delete(userKey);
+    return this.issueToken(
+      ttlSec,
+      member.id,
+      member.role === 'admin' ? 'admin' : 'member',
+      member.tokenVersion ?? 1,
+    );
   }
 
-  configure(input: {
+  async configure(input: {
     action: 'enable' | 'change' | 'disable';
     currentPassword?: string;
     newPassword?: string;
-  }): { token?: string; maxAgeSec?: number; message: string } {
+  }): Promise<{ token?: string; maxAgeSec?: number; message: string }> {
     if (this.isManagedByEnv()) {
       throw new Error(
         '当前访问密码由环境变量 TUNESYNC_PASSWORD 强制管理，如需更改或关闭请修改环境变量后重启服务',
@@ -408,10 +570,11 @@ export class AuthManager {
       if (nextPwd.length < 6) {
         throw new Error('访问密码至少需要 6 位字符');
       }
+      const passwordHash = await hashPasswordAsync(nextPwd);
       this.saveConfig({
         ...cfg,
         enabled: true,
-        passwordHash: hashPassword(nextPwd),
+        passwordHash,
         sessionSecret: crypto.randomBytes(32).toString('hex'),
         updatedAt: Date.now(),
       });
@@ -426,17 +589,21 @@ export class AuthManager {
       if (!cfg.enabled || !cfg.passwordHash) {
         throw new Error('当前尚未开启访问密码，请直接设置新密码');
       }
-      if (!input.currentPassword || !verifyPasswordHash(input.currentPassword, cfg.passwordHash)) {
+      if (
+        !input.currentPassword ||
+        !(await verifyPasswordHashAsync(input.currentPassword, cfg.passwordHash))
+      ) {
         throw new Error('当前密码验证失败，请检查后重试');
       }
       const nextPwd = input.newPassword?.trim() ?? '';
       if (nextPwd.length < 6) {
         throw new Error('新密码至少需要 6 位字符');
       }
+      const passwordHash = await hashPasswordAsync(nextPwd);
       this.saveConfig({
         ...cfg,
         enabled: true,
-        passwordHash: hashPassword(nextPwd),
+        passwordHash,
         sessionSecret: crypto.randomBytes(32).toString('hex'),
         updatedAt: Date.now(),
       });
@@ -451,7 +618,10 @@ export class AuthManager {
     if (!cfg.enabled || !cfg.passwordHash) {
       return { message: '访问密码保护当前处于关闭状态' };
     }
-    if (!input.currentPassword || !verifyPasswordHash(input.currentPassword, cfg.passwordHash)) {
+    if (
+      !input.currentPassword ||
+      !(await verifyPasswordHashAsync(input.currentPassword, cfg.passwordHash))
+    ) {
       throw new Error('当前密码验证失败，无法关闭密码保护');
     }
     this.saveConfig({
@@ -497,12 +667,12 @@ export class AuthManager {
       .map((r) => this.mapUserRow(r));
   }
 
-  createUser(input: {
+  async createUser(input: {
     username: string;
     displayName: string;
     password: string;
     role?: UserRole;
-  }): UserDto {
+  }): Promise<UserDto> {
     const username = input.username.trim().toLowerCase();
     if (username === 'admin' || username === DEFAULT_USER_ID) {
       throw new Error('用户名 "admin" 为系统管理员保留，请使用其他用户名');
@@ -511,6 +681,7 @@ export class AuthManager {
     if (existing) {
       throw new Error(`用户名「${username}」已存在`);
     }
+    const passwordHash = await hashPasswordAsync(input.password);
     const now = Date.now();
     const id = `usr_${crypto.randomBytes(6).toString('hex')}`;
     const row: typeof users.$inferInsert = {
@@ -518,7 +689,7 @@ export class AuthManager {
       username,
       displayName: input.displayName.trim(),
       role: input.role === 'admin' ? 'admin' : 'member',
-      passwordHash: hashPassword(input.password),
+      passwordHash,
       disabled: false,
       createdAt: now,
       updatedAt: now,
@@ -527,22 +698,27 @@ export class AuthManager {
     return this.mapUserRow(this.ctx.db.select().from(users).where(eq(users.id, id)).get()!);
   }
 
-  updateUser(
+  async updateUser(
     id: string,
     input: { displayName?: string; password?: string; disabled?: boolean; role?: UserRole },
-  ): UserDto {
+  ): Promise<UserDto> {
     const existing = this.ctx.db.select().from(users).where(eq(users.id, id)).get();
     if (!existing) {
       throw new Error('成员不存在');
     }
+    const passwordHash =
+      input.password !== undefined ? await hashPasswordAsync(input.password) : undefined;
     const now = Date.now();
+    const shouldRevokeSessions =
+      input.password !== undefined || input.disabled === true || input.role !== undefined;
     this.ctx.db
       .update(users)
       .set({
         ...(input.displayName !== undefined ? { displayName: input.displayName.trim() } : {}),
-        ...(input.password !== undefined ? { passwordHash: hashPassword(input.password) } : {}),
+        ...(passwordHash !== undefined ? { passwordHash } : {}),
         ...(input.disabled !== undefined ? { disabled: Boolean(input.disabled) } : {}),
         ...(input.role !== undefined ? { role: input.role === 'admin' ? 'admin' : 'member' } : {}),
+        ...(shouldRevokeSessions ? { tokenVersion: (existing.tokenVersion ?? 1) + 1 } : {}),
         updatedAt: now,
       })
       .where(eq(users.id, id))
@@ -574,26 +750,42 @@ export class AuthManager {
     this.ctx.db.delete(users).where(eq(users.id, id)).run();
   }
 
-  changeOwnPassword(userId: string, currentPassword: string, newPassword: string): void {
+  async changeOwnPassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<{ token?: string; maxAgeSec?: number }> {
     if (userId === DEFAULT_USER_ID) {
-      this.configure({ action: 'change', currentPassword, newPassword });
-      return;
+      const res = await this.configure({ action: 'change', currentPassword, newPassword });
+      return { token: res.token, maxAgeSec: res.maxAgeSec };
     }
     const row = this.ctx.db.select().from(users).where(eq(users.id, userId)).get();
     if (!row || row.disabled) {
       throw new Error('当前用户不可用');
     }
-    if (!verifyPasswordHash(currentPassword, row.passwordHash)) {
+    if (!(await verifyPasswordHashAsync(currentPassword, row.passwordHash))) {
       throw new Error('当前密码错误');
     }
     if (newPassword.trim().length < 6) {
       throw new Error('新密码至少需要 6 位字符');
     }
+    const passwordHash = await hashPasswordAsync(newPassword.trim());
+    const nextTokenVersion = (row.tokenVersion ?? 1) + 1;
     this.ctx.db
       .update(users)
-      .set({ passwordHash: hashPassword(newPassword.trim()), updatedAt: Date.now() })
+      .set({
+        passwordHash,
+        tokenVersion: nextTokenVersion,
+        updatedAt: Date.now(),
+      })
       .where(eq(users.id, userId))
       .run();
+    return this.issueToken(
+      REMEMBER_TTL_SEC,
+      row.id,
+      row.role === 'admin' ? 'admin' : 'member',
+      nextTokenVersion,
+    );
   }
 
   logoutAllDevices(): void {

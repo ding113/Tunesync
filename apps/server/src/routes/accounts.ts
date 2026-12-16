@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { BoundedMap } from '../core/bounded-map.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import {
@@ -61,6 +62,7 @@ import {
   normalizeJellyfinServerUrl,
   normalizeNavidromeServerUrl,
   normalizePlexServerUrl,
+  normalizeBilibiliRefreshToken,
   parseBilibiliCurlOrCookie,
   parseSpotifyPathfinderCurl,
   parseYouTubeCurlOrCookie,
@@ -86,6 +88,11 @@ import {
 import type { SyncService } from '../core/sync-engine.js';
 import { runMaybeAsync } from '../core/async-jobs.js';
 import { getCurrentUserId } from '../core/user-context.js';
+import {
+  assertSafeOutboundUrl,
+  sameUrlOrigin,
+  stripQueryAndHash,
+} from '../core/ssrf-guard.js';
 
 function normalizeHttpBaseUrl(raw?: string | null): string | null {
   if (!raw?.trim()) return null;
@@ -277,6 +284,8 @@ function toAccountDto(
   dataDir: string,
 ): PlatformAccountDto {
   let hasWebSearchToken: boolean | undefined;
+  let hasRefreshToken: boolean | undefined;
+  let cookieRefreshedAt: number | null | undefined;
   let serverUrl: string | null | undefined;
   let oauthRedirectUri: string | null | undefined;
   if (row.platform === 'spotify') {
@@ -287,6 +296,15 @@ function toAccountDto(
     } catch {
       hasWebSearchToken = false;
       oauthRedirectUri = null;
+    }
+  } else if (row.platform === 'bilibili') {
+    try {
+      const creds = decryptJson<BilibiliCredentials>(row.credentialsEncrypted, dataDir);
+      hasRefreshToken = Boolean(creds.refreshToken);
+      cookieRefreshedAt = creds.cookieRefreshedAt ?? null;
+    } catch {
+      hasRefreshToken = false;
+      cookieRefreshedAt = null;
     }
   } else if (
     row.platform === 'tidal' ||
@@ -320,6 +338,8 @@ function toAccountDto(
     serverUrl,
     oauthRedirectUri,
     hasWebSearchToken,
+    hasRefreshToken,
+    cookieRefreshedAt,
     healthStatus: row.healthStatus as PlatformAccountDto['healthStatus'],
     healthMessage: row.healthMessage,
     lastCheckedAt: row.lastCheckedAt,
@@ -1355,10 +1375,19 @@ export function registerAccountRoutes(
       } else if (row.platform === 'navidrome') {
         const cur = decryptJson<NavidromeCredentials>(row.credentialsEncrypted, ctx.dataDir);
         const serverUrl = body.serverUrl?.trim()
-          ? normalizeNavidromeServerUrl(body.serverUrl)
+          ? stripQueryAndHash(normalizeNavidromeServerUrl(body.serverUrl))
           : cur.serverUrl;
+        if (serverUrl) {
+          await assertSafeOutboundUrl(serverUrl, { allowHttp: true, allowPrivateLan: true });
+        }
+        const originChanged = !sameUrlOrigin(serverUrl, cur.serverUrl);
         const username = body.username?.trim() || cur.username;
-        const password = body.password && body.password.length > 0 ? body.password : cur.password;
+        const password =
+          body.password && body.password.length > 0
+            ? body.password
+            : originChanged
+              ? ''
+              : cur.password;
         const useLegacyAuth = body.useLegacyAuth ?? cur.useLegacyAuth ?? false;
         if (!serverUrl || !username || !password) {
           return reply.code(400).send({ error: '请填写完整的 Navidrome 服务器地址、用户名与密码' });
@@ -1373,11 +1402,15 @@ export function registerAccountRoutes(
       } else if (row.platform === 'jellyfin') {
         const cur = decryptJson<JellyfinCredentials>(row.credentialsEncrypted, ctx.dataDir);
         const serverUrl = body.serverUrl?.trim()
-          ? normalizeJellyfinServerUrl(body.serverUrl)
+          ? stripQueryAndHash(normalizeJellyfinServerUrl(body.serverUrl))
           : cur.serverUrl;
+        if (serverUrl) {
+          await assertSafeOutboundUrl(serverUrl, { allowHttp: true, allowPrivateLan: true });
+        }
         const serverUrlChanged =
           normalizeJellyfinServerUrl(serverUrl ?? '') !==
           normalizeJellyfinServerUrl(cur.serverUrl ?? '');
+        const originChanged = !sameUrlOrigin(serverUrl, cur.serverUrl);
         const userId =
           body.userId !== undefined
             ? body.userId.trim() || undefined
@@ -1408,8 +1441,8 @@ export function registerAccountRoutes(
             userId,
           } satisfies JellyfinCredentials;
         } else {
-          const preservedApiKey = cur.apiKey?.trim();
-          const preservedPassword = cur.password;
+          const preservedApiKey = originChanged ? undefined : cur.apiKey?.trim();
+          const preservedPassword = originChanged ? undefined : cur.password;
           if (!preservedApiKey && !(username && preservedPassword)) {
             return reply.code(400).send({ error: '请填写 Jellyfin API Key，或同时填写用户名与密码' });
           }
@@ -1425,11 +1458,19 @@ export function registerAccountRoutes(
       } else if (row.platform === 'plex') {
         const cur = decryptJson<PlexCredentials>(row.credentialsEncrypted, ctx.dataDir);
         const serverUrl = body.serverUrl?.trim()
-          ? normalizePlexServerUrl(body.serverUrl)
+          ? stripQueryAndHash(normalizePlexServerUrl(body.serverUrl))
           : cur.serverUrl;
+        if (serverUrl) {
+          await assertSafeOutboundUrl(serverUrl, { allowHttp: true, allowPrivateLan: true });
+        }
         const serverUrlChanged =
           normalizePlexServerUrl(serverUrl ?? '') !== normalizePlexServerUrl(cur.serverUrl ?? '');
-        const token = body.token?.trim() ? body.token.trim() : cur.token;
+        const originChanged = !sameUrlOrigin(serverUrl, cur.serverUrl);
+        const token = body.token?.trim()
+          ? body.token.trim()
+          : originChanged
+            ? ''
+            : cur.token;
         const musicSectionId =
           body.musicSectionId !== undefined
             ? body.musicSectionId.trim() || undefined
@@ -1568,6 +1609,10 @@ export function registerAccountRoutes(
           if (!cookie) {
             return reply.code(400).send({ error: 'Cookie 模式下请粘贴有效的 Bilibili Cookie 或 Copy as cURL' });
           }
+          const normalizedRefreshToken =
+            body.refreshToken !== undefined
+              ? normalizeBilibiliRefreshToken(body.refreshToken) || cur.refreshToken
+              : cur.refreshToken;
           nextCreds = {
             mode: 'cookie',
             cookie,
@@ -1576,6 +1621,8 @@ export function registerAccountRoutes(
                 ? body.uid.trim() || parsedBili?.uid || undefined
                 : parsedBili?.uid ?? cur.uid,
             buvid3: parsedBili?.buvid3 ?? cur.buvid3,
+            refreshToken: normalizedRefreshToken,
+            cookieRefreshedAt: cur.cookieRefreshedAt,
           } satisfies BilibiliCredentials;
         }
       } else if (row.platform === 'youtube') {
@@ -2189,28 +2236,36 @@ export function registerAccountRoutes(
     }
   });
 
-  const playlistsListCache = new Map<
+  const playlistsListCache = new BoundedMap<
     string,
     { data: Awaited<ReturnType<ReturnType<AdapterRegistry['get']>['listUserPlaylists']>>; fetchedAt: number }
-  >();
+  >(64);
   const PLAYLISTS_LIST_CACHE_TTL_MS = 60_000;
 
   app.get('/api/accounts/:id/playlists', async (req, reply) => {
     const { id } = req.params as { id: string };
     const query = req.query as { refresh?: string } | undefined;
     const forceRefresh = query?.refresh === '1' || query?.refresh === 'true';
+    const uid = getCurrentUserId();
+    const cacheKey = `${uid}:${id}`;
+
+    let accountCtx: ReturnType<SyncService['loadAccountContext']>;
+    try {
+      accountCtx = syncService.loadAccountContext(id);
+    } catch (err) {
+      return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
+    }
 
     if (!forceRefresh) {
-      const cached = playlistsListCache.get(id);
+      const cached = playlistsListCache.get(cacheKey);
       if (cached && Date.now() - cached.fetchedAt < PLAYLISTS_LIST_CACHE_TTL_MS) {
         return cached.data;
       }
     }
 
     return runMaybeAsync(req, reply, `account-playlists:${id}`, async () => {
-      const accountCtx = syncService.loadAccountContext(id);
       const list = await adapters.get(accountCtx.platform).listUserPlaylists(accountCtx);
-      playlistsListCache.set(id, { data: list, fetchedAt: Date.now() });
+      playlistsListCache.set(cacheKey, { data: list, fetchedAt: Date.now() });
       return list;
     });
   });
@@ -2228,7 +2283,7 @@ export function registerAccountRoutes(
         return reply.code(400).send({ error: '当前平台暂不支持新建歌单' });
       }
       const created = await adapter.createPlaylist(accountCtx, parsed.data);
-      playlistsListCache.delete(id);
+      playlistsListCache.delete(`${getCurrentUserId()}:${id}`);
       return reply.code(201).send(created);
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
@@ -2299,12 +2354,18 @@ export function registerAccountRoutes(
           : typeof rawBody.cookie === 'string'
             ? rawBody.cookie
             : undefined,
+      refreshToken:
+        typeof rawBody.refreshToken === 'string' && rawBody.refreshToken.trim()
+          ? rawBody.refreshToken
+          : typeof rawBody.acTimeValue === 'string'
+            ? rawBody.acTimeValue
+            : undefined,
     };
     const parsed = ConnectBilibiliSchema.safeParse(normalizedBody);
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.flatten() });
     }
-    const { mode, cookieOrCurl, uid } = parsed.data;
+    const { mode, cookieOrCurl, uid, refreshToken } = parsed.data;
     const displayName = parsed.data.displayName?.trim() || '我的 Bilibili';
     let creds: BilibiliCredentials;
     let sanitizeRes: CookieSanitizeResult | null = null;
@@ -2317,6 +2378,7 @@ export function registerAccountRoutes(
           cookie: sanitizeRes.sanitizedCookie,
           uid: uid?.trim() || parsedBili.uid,
           buvid3: parsedBili.buvid3,
+          refreshToken: normalizeBilibiliRefreshToken(refreshToken),
         };
       } else {
         creds = {

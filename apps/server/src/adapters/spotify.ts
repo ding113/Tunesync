@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import type { CanonicalTrack, DeadTrackReason, PlaylistSummary } from '@tunesync/shared';
 import {
   chunkArray,
+  drainResponse,
   fetchWithRetry,
   MinIntervalLimiter,
   RateLimitError,
@@ -13,6 +14,7 @@ import {
   type SpotifyCredentials,
   type SpotifyPathfinderConfig,
 } from './base.js';
+import { BoundedMap } from '../core/bounded-map.js';
 import { syncEventBus } from '../core/events.js';
 
 const SPOTIFY_API_BASE = 'https://api.spotify.com/v1';
@@ -99,6 +101,9 @@ export function consumeSpotifyPkceState(state: string): PkceState | null {
   const record = pkceStore.get(state);
   if (!record) return null;
   pkceStore.delete(state);
+  if (Date.now() - record.createdAt > 15 * 60 * 1000) {
+    return null;
+  }
   return record;
 }
 
@@ -120,6 +125,7 @@ export async function exchangeSpotifyPkceCode(params: {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
+    signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
     const text = await res.text();
@@ -256,7 +262,10 @@ async function fetchLiveSpotifySearchHashes(force = false): Promise<{
       },
       signal: AbortSignal.timeout(8000),
     });
-    if (!htmlRes.ok) throw new Error(`HTTP ${htmlRes.status}`);
+    if (!htmlRes.ok) {
+      await drainResponse(htmlRes);
+      throw new Error(`HTTP ${htmlRes.status}`);
+    }
     const html = await htmlRes.text();
     const playerJsMatch = html.match(
       /https:\/\/open\.spotifycdn\.com\/cdn\/build\/web-player\/web-player\.[0-9a-f]+\.js/,
@@ -501,12 +510,12 @@ export class SpotifyAdapter implements MusicPlatformAdapter<SpotifyCredentials> 
   // (which otherwise resets/extends Dev Mode bans).
   private readonly rateLimitedUntil = new Map<string, number>();
   // Snapshot-keyed playlist track cache: cuts unchanged 1000-track playlist reads from ~10 calls to 1 call.
-  private readonly playlistCache = new Map<
+  private readonly playlistCache = new BoundedMap<
     string,
     { snapshotId: string; tracks: CanonicalTrack[]; cachedAt: number }
-  >();
+  >(64);
   // Short-lived search result cache (10 min TTL) so retries / dry-runs / duplicate queries burn 0 extra quota.
-  private readonly searchCache = new Map<string, { tracks: CanonicalTrack[]; expiresAt: number }>();
+  private readonly searchCache = new BoundedMap<string, { tracks: CanonicalTrack[]; expiresAt: number }>(1_000);
 
   constructor(private readonly cooldownFile?: string) {
     if (!cooldownFile || !fs.existsSync(cooldownFile)) return;
@@ -634,6 +643,7 @@ export class SpotifyAdapter implements MusicPlatformAdapter<SpotifyCredentials> 
 
     if (res.status === 429) {
       const retryHeader = res.headers.get('Retry-After');
+      await drainResponse(res);
       const retryAfterSec = Math.max(2, Number(retryHeader ?? '5') || 5);
       // If Retry-After is short (<= 45s), sleep and retry automatically; if huge, record per-account cooldown & throw RateLimitError so SyncEngine flushes progress cleanly
       if (retries > 0 && retryAfterSec <= 45) {
@@ -998,6 +1008,7 @@ export class SpotifyAdapter implements MusicPlatformAdapter<SpotifyCredentials> 
     }
 
     if (res.status === 401 || res.status === 403) {
+      await drainResponse(res);
       // Clear expired web search config and let caller gracefully fall back to Plan 2
       const updated: SpotifyCredentials = {
         ...account.credentials,

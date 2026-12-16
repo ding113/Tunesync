@@ -39,7 +39,7 @@ import {
 } from '../db/index.js';
 import { classifyTrackByRules, toSimplifiedChinese } from './classifier/rules.js';
 import { buildLibraryIndex } from './library.js';
-import { hasCjkChars, matchTrackAcrossPlatforms } from './matcher.js';
+import { getArtistAliases, hasCjkChars, matchTrackAcrossPlatforms } from './matcher.js';
 import { prematchFreeMetadata } from './prematch.js';
 import {
   getScrobbleOverview,
@@ -775,16 +775,26 @@ export class DailyDiscoveryService {
     const ownedTitleArtistKeys = new Set<string>();
     const ownedTitlesByArtist = new Map<string, Set<string>>();
 
-    // Optional source-rule scope + 30-day recency lookup from sync_track_mappings
-    const allMappings = this.ctx.db
-      .select({
-        ruleId: syncTrackMappings.ruleId,
-        sourceTrackKey: syncTrackMappings.sourceTrackKey,
-        targetTrackKey: syncTrackMappings.targetTrackKey,
-        lastSyncedAt: syncTrackMappings.lastSyncedAt,
-      })
-      .from(syncTrackMappings)
-      .all();
+    // Optional source-rule scope + 30-day recency lookup from sync_track_mappings (scoped to current user's owned rules)
+    const ownedRuleIds = this.ctx.db
+      .select({ id: syncRules.id })
+      .from(syncRules)
+      .where(eq(syncRules.userId, getCurrentUserId()))
+      .all()
+      .map((r) => r.id);
+    const allMappings =
+      ownedRuleIds.length > 0
+        ? this.ctx.db
+            .select({
+              ruleId: syncTrackMappings.ruleId,
+              sourceTrackKey: syncTrackMappings.sourceTrackKey,
+              targetTrackKey: syncTrackMappings.targetTrackKey,
+              lastSyncedAt: syncTrackMappings.lastSyncedAt,
+            })
+            .from(syncTrackMappings)
+            .where(inArray(syncTrackMappings.ruleId, ownedRuleIds))
+            .all()
+        : [];
 
     const scopedTrackKeys: Set<string> | null =
       cfg.sourceRuleIds.length > 0 ? new Set<string>() : null;
@@ -855,6 +865,8 @@ export class DailyDiscoveryService {
       string,
       {
         displayName: string;
+        coverUrl?: string;
+        coverFromStarred?: boolean;
         trackCount: number;
         starredCount: number;
         recentTrackCount: number;
@@ -909,6 +921,10 @@ export class DailyDiscoveryService {
         agg.trackCount += 1;
         if (dto.starred) agg.starredCount += 1;
         if (isRecent) agg.recentTrackCount += 1;
+        if (dto.coverUrl && (!agg.coverUrl || (dto.starred && !agg.coverFromStarred))) {
+          agg.coverUrl = dto.coverUrl;
+          agg.coverFromStarred = Boolean(dto.starred);
+        }
         for (const plat of entry.platforms) {
           agg.platforms.add(plat);
         }
@@ -933,6 +949,40 @@ export class DailyDiscoveryService {
       }
     }
 
+    // Batch-load cached artist portrait URLs & QQ singer mids in a single DB query
+    const cachedAvatarByKey = new Map<string, string>();
+    const cachedMidByKey = new Map<string, string>();
+    const nowMs = Date.now();
+    const cacheKeys: string[] = [];
+    for (const aKey of artistAgg.keys()) {
+      cacheKeys.push(`artist:avatar:${aKey}`, `qq:mid:${aKey}`);
+    }
+    if (cacheKeys.length > 0) {
+      // Chunk IN queries to stay comfortably below SQLite parameter limits
+      for (let i = 0; i < cacheKeys.length; i += 400) {
+        const chunk = cacheKeys.slice(i, i + 400);
+        const rows = this.ctx.db
+          .select()
+          .from(artistDiscoveryCache)
+          .where(inArray(artistDiscoveryCache.cacheKey, chunk))
+          .all();
+        for (const row of rows) {
+          if (nowMs - row.fetchedAt > ARTIST_CACHE_TTL_MS) continue;
+          if (row.cacheKey.startsWith('artist:avatar:')) {
+            const parsed = safeParseJson<{ url?: string | null } | null>(row.payloadJson, null);
+            if (parsed?.url) {
+              cachedAvatarByKey.set(row.cacheKey.slice('artist:avatar:'.length), parsed.url);
+            }
+          } else if (row.cacheKey.startsWith('qq:mid:')) {
+            const parsed = safeParseJson<{ mid?: string | null } | null>(row.payloadJson, null);
+            if (parsed?.mid) {
+              cachedMidByKey.set(row.cacheKey.slice('qq:mid:'.length), parsed.mid);
+            }
+          }
+        }
+      }
+    }
+
     const artists: DailyDiscoveryArtistAffinityDto[] = [];
     for (const [aKey, agg] of artistAgg.entries()) {
       const pinned = pinnedSet.has(aKey);
@@ -948,8 +998,14 @@ export class DailyDiscoveryService {
       const affinityScore = Number(
         (baseScore * recencyMult * saveMult * focusMult + (pinned ? 30 : 0)).toFixed(2),
       );
+      const cachedMid = cachedMidByKey.get(aKey);
+      const avatarUrl =
+        cachedAvatarByKey.get(aKey) ??
+        (cachedMid ? `https://y.gtimg.cn/music/photo_new/T001R300x300M000${cachedMid}.jpg` : undefined);
       artists.push({
         name: agg.displayName,
+        ...(avatarUrl ? { avatarUrl } : {}),
+        ...(agg.coverUrl ? { coverUrl: agg.coverUrl } : {}),
         trackCount: agg.trackCount,
         starredCount: agg.starredCount,
         recentTrackCount: agg.recentTrackCount,
@@ -976,6 +1032,304 @@ export class DailyDiscoveryService {
       ownedTitlesByArtist,
       totalLibraryTracks: lib.entries.length,
     };
+  }
+
+  /**
+   * Resolves real artist portrait URLs (QQ Music T001 singer portraits for CJK artists,
+   * Deezer artist picture_medium for global artists) for uncached top artists and persists
+   * them in artistDiscoveryCache so subsequent visits are instant.
+   */
+  async enrichArtistAvatars(
+    artists: DailyDiscoveryArtistAffinityDto[],
+  ): Promise<DailyDiscoveryArtistAffinityDto[]> {
+    if (
+      artists.length === 0 ||
+      process.env.VITEST ||
+      process.env.NODE_ENV === 'test'
+    ) {
+      return artists;
+    }
+
+    const NEGATIVE_AVATAR_TTL_MS = 6 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const candidatesToCheck: Array<{ idx: number; artist: DailyDiscoveryArtistAffinityDto; key: string; cacheKey: string }> = [];
+    for (let i = 0; i < artists.length && candidatesToCheck.length < 48; i++) {
+      const art = artists[i]!;
+      if (art.avatarUrl) continue;
+      const aKey = normalizeArtistKey(art.name);
+      if (!aKey) continue;
+      candidatesToCheck.push({ idx: i, artist: art, key: aKey, cacheKey: `artist:avatar:${aKey}` });
+    }
+    const avatarCacheMap = new Map<string, typeof artistDiscoveryCache.$inferSelect>();
+    if (candidatesToCheck.length > 0) {
+      const cacheRows = this.ctx.db
+        .select()
+        .from(artistDiscoveryCache)
+        .where(
+          inArray(
+            artistDiscoveryCache.cacheKey,
+            candidatesToCheck.map((c) => c.cacheKey),
+          ),
+        )
+        .all();
+      for (const r of cacheRows) {
+        avatarCacheMap.set(r.cacheKey, r);
+      }
+    }
+    const needLookup: Array<{ idx: number; artist: DailyDiscoveryArtistAffinityDto; key: string }> = [];
+    for (const c of candidatesToCheck) {
+      const row = avatarCacheMap.get(c.cacheKey);
+      if (row && nowMs - row.fetchedAt <= ARTIST_CACHE_TTL_MS) {
+        const cached = safeParseJson<{ url?: string | null; v?: number } | null>(
+          row.payloadJson,
+          null,
+        );
+        if (cached?.url) {
+          c.artist.avatarUrl = cached.url;
+          continue;
+        }
+        if (cached && cached.v === 2 && nowMs - row.fetchedAt <= NEGATIVE_AVATAR_TTL_MS) {
+          continue;
+        }
+      }
+      needLookup.push({ idx: c.idx, artist: c.artist, key: c.key });
+    }
+
+    if (needLookup.length === 0) return artists;
+
+    const deadline = Date.now() + 6_000;
+    let cursor = 0;
+
+    const resolveSingle = async (artistName: string, aKey: string): Promise<string | null> => {
+      const aliases = Array.from(
+        new Set(
+          [artistName, ...getArtistAliases(artistName)]
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+      );
+      const cjkCandidates = aliases.filter((n) => hasCjkChars(n)).slice(0, 2);
+      const globalCandidates = aliases.slice(0, 2);
+      const isCjk = cjkCandidates.length > 0;
+
+      const tryQQ = async (): Promise<string | null> => {
+        for (const candidate of cjkCandidates.length > 0 ? cjkCandidates : globalCandidates.slice(0, 1)) {
+          const mid = await this.resolveQQSingerMid(candidate);
+          if (mid) {
+            return `https://y.gtimg.cn/music/photo_new/T001R300x300M000${mid}.jpg`;
+          }
+        }
+        return null;
+      };
+
+      const tryNetEase = async (): Promise<string | null> => {
+        for (const candidate of cjkCandidates.length > 0 ? cjkCandidates : globalCandidates.slice(0, 1)) {
+          try {
+            const url = `https://music.163.com/api/search/get/web?type=100&limit=5&s=${encodeURIComponent(candidate)}`;
+            const res = await fetchWithRetry(
+              url,
+              {
+                headers: {
+                  Accept: 'application/json',
+                  Referer: 'https://music.163.com/',
+                  'User-Agent':
+                    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+                },
+              },
+              { retries: 0, timeoutMs: 2_500 },
+            );
+            if (!res.ok) continue;
+            const json = (await res.json()) as {
+              result?: {
+                artists?: Array<{
+                  name?: string;
+                  alias?: string[];
+                  picUrl?: string;
+                  img1v1Url?: string;
+                }>;
+              };
+            };
+            const list = json?.result?.artists ?? [];
+            const wantedKeys = aliases.map((n) => normalizeArtistKey(n)).filter(Boolean);
+            const wantedSet = new Set(wantedKeys);
+            const best =
+              list.find((a) => {
+                const nk = normalizeArtistKey(a.name ?? '');
+                if (nk && wantedSet.has(nk)) return true;
+                return (a.alias ?? []).some((al) => wantedSet.has(normalizeArtistKey(al)));
+              }) ??
+              list.find((a) => {
+                const nk = normalizeArtistKey(a.name ?? '');
+                return Boolean(
+                  nk &&
+                    wantedKeys.some(
+                      (wk) => wk.length >= 2 && (nk.includes(wk) || wk.includes(nk)),
+                    ),
+                );
+              });
+            const rawPic = best?.picUrl || best?.img1v1Url || '';
+            if (
+              rawPic &&
+              !rawPic.includes('5639395138885805') &&
+              !rawPic.includes('default_avatar')
+            ) {
+              const httpsUrl = rawPic.replace(/^http:\/\//i, 'https://');
+              return httpsUrl.includes('?param=') ? httpsUrl : `${httpsUrl}?param=300y300`;
+            }
+          } catch {
+            // continue trying next candidate
+          }
+        }
+        return null;
+      };
+
+      const tryDeezer = async (): Promise<string | null> => {
+        for (const candidate of globalCandidates) {
+          try {
+            const url = `${getDeezerDiscoveryBase()}/search/artist?q=${encodeURIComponent(candidate)}&limit=5`;
+            const res = await fetchWithRetry(
+              url,
+              { headers: { Accept: 'application/json' } },
+              { retries: 0, timeoutMs: 2_500 },
+            );
+            if (!res.ok) continue;
+            const json = (await res.json()) as {
+              data?: Array<{
+                name?: string;
+                picture_medium?: string;
+                picture_big?: string;
+                picture?: string;
+              }>;
+            };
+            const items = json?.data ?? [];
+            const wanted = normalizeArtistKey(candidate);
+            const best =
+              items.find((a) => normalizeArtistKey(a.name ?? '') === wanted) ??
+              items.find((a) => {
+                const k = normalizeArtistKey(a.name ?? '');
+                return Boolean(k && wanted.length >= 3 && (k.includes(wanted) || wanted.includes(k)));
+              });
+            const pic = best?.picture_medium || best?.picture_big || best?.picture || null;
+            if (pic && !pic.includes('/images/artist//')) return pic;
+          } catch {
+            // continue trying next candidate
+          }
+        }
+        return null;
+      };
+
+      const found = isCjk
+        ? (await tryQQ()) ?? (await tryNetEase()) ?? (await tryDeezer())
+        : (await tryDeezer()) ?? (await tryNetEase()) ?? (await tryQQ());
+      this.writeCache(`artist:avatar:${aKey}`, { url: found, v: 2 });
+      return found;
+    };
+
+    const worker = async () => {
+      while (cursor < needLookup.length && Date.now() < deadline) {
+        const item = needLookup[cursor++]!;
+        const url = await resolveSingle(item.artist.name, item.key);
+        if (url) {
+          item.artist.avatarUrl = url;
+        }
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(8, needLookup.length) }, () => worker());
+    await Promise.all(workers);
+    return artists;
+  }
+
+  /**
+   * Resolves cached/live artist portrait URLs for an arbitrary list of artist names
+   * (used by Library -> Artists view to share the exact same portrait cache).
+   */
+  async resolveArtistAvatarUrls(artistNames: string[]): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    if (artistNames.length === 0) return result;
+
+    const uniqueNames = Array.from(
+      new Set(artistNames.map((n) => n.trim()).filter(Boolean)),
+    );
+    const keyByName = new Map<string, string>();
+    const cacheKeys: string[] = [];
+    for (const name of uniqueNames) {
+      const aKey = normalizeArtistKey(name);
+      if (!aKey) continue;
+      keyByName.set(name, aKey);
+      cacheKeys.push(`artist:avatar:${aKey}`, `qq:mid:${aKey}`);
+    }
+
+    const cachedAvatarByKey = new Map<string, string | null>();
+    const cachedMidByKey = new Map<string, string>();
+    const nowMs = Date.now();
+
+    for (let i = 0; i < cacheKeys.length; i += 400) {
+      const chunk = cacheKeys.slice(i, i + 400);
+      const rows = this.ctx.db
+        .select()
+        .from(artistDiscoveryCache)
+        .where(inArray(artistDiscoveryCache.cacheKey, chunk))
+        .all();
+      for (const row of rows) {
+        if (nowMs - row.fetchedAt > ARTIST_CACHE_TTL_MS) continue;
+        if (row.cacheKey.startsWith('artist:avatar:')) {
+          const parsed = safeParseJson<{ url?: string | null; v?: number } | null>(
+            row.payloadJson,
+            null,
+          );
+          if (parsed?.url) {
+            cachedAvatarByKey.set(row.cacheKey.slice('artist:avatar:'.length), parsed.url);
+          } else if (
+            parsed &&
+            parsed.v === 2 &&
+            nowMs - row.fetchedAt <= 6 * 60 * 60 * 1000
+          ) {
+            cachedAvatarByKey.set(row.cacheKey.slice('artist:avatar:'.length), null);
+          }
+        } else if (row.cacheKey.startsWith('qq:mid:')) {
+          const parsed = safeParseJson<{ mid?: string | null } | null>(row.payloadJson, null);
+          if (parsed?.mid) {
+            cachedMidByKey.set(row.cacheKey.slice('qq:mid:'.length), parsed.mid);
+          }
+        }
+      }
+    }
+
+    const toEnrich: DailyDiscoveryArtistAffinityDto[] = [];
+    for (const name of uniqueNames) {
+      const aKey = keyByName.get(name);
+      if (!aKey) continue;
+      if (cachedAvatarByKey.has(aKey)) {
+        const u = cachedAvatarByKey.get(aKey);
+        if (u) result.set(name, u);
+        continue;
+      }
+      const mid = cachedMidByKey.get(aKey);
+      if (mid) {
+        result.set(name, `https://y.gtimg.cn/music/photo_new/T001R300x300M000${mid}.jpg`);
+        continue;
+      }
+      toEnrich.push({
+        name,
+        trackCount: 0,
+        starredCount: 0,
+        affinityScore: 0,
+        platforms: [],
+        sampleTitles: [],
+        pinned: false,
+        blocked: false,
+      });
+    }
+
+    if (toEnrich.length > 0) {
+      await this.enrichArtistAvatars(toEnrich);
+      for (const item of toEnrich) {
+        if (item.avatarUrl) result.set(item.name, item.avatarUrl);
+      }
+    }
+
+    return result;
   }
 
   // ---------------------------------------------------------------------------
@@ -1455,7 +1809,7 @@ export class DailyDiscoveryService {
     obscurityLevel: DailyDiscoveryObscurityLevel;
     weeklyThemeHint?: string;
     recentListeningArtists?: string[];
-  }): Promise<AiArtistSuggestion[]> {
+  }): Promise<{ artists: AiArtistSuggestion[]; vinylTitle: string | null }> {
     const {
       aiSettings,
       favoriteArtists,
@@ -1467,10 +1821,10 @@ export class DailyDiscoveryService {
       weeklyThemeHint,
       recentListeningArtists,
     } = params;
-    if (aiSettings.mode === 'disabled') return [];
+    if (aiSettings.mode === 'disabled') return { artists: [], vinylTitle: null };
     const baseUrl = (aiSettings.baseUrl || '').replace(/\/+$/, '');
     const model = aiSettings.model?.trim();
-    if (!baseUrl || !model) return [];
+    if (!baseUrl || !model) return { artists: [], vinylTitle: null };
 
     const topSeedLines = favoriteArtists
       .slice(0, 15)
@@ -1500,8 +1854,8 @@ export class DailyDiscoveryService {
     const guidanceBlock = extraGuidance.length > 0 ? `\n${extraGuidance.join('\n')}` : '';
 
     const userPrompt = coldStart
-      ? `用户目前曲库歌手较少（冷启动场景）。\n已有歌手：${topSeedLines || '暂无'}${guidanceBlock}\n禁止出现的歌手：${blockedLine}\n请推荐 10 位口碑极高、真实存在的实力歌手或乐队。\n硬性要求：\n1. 严禁编造歌手名、严禁推荐无名素人/翻唱博主/山寨账号；\n2. 严格输出 JSON 数组，每项格式：{"artist":"歌手名","reason":"不超过18字的简短中文推荐理由"}，不要输出任何额外文字或 markdown。`
-      : `以下是用户曲库中的代表歌手：\n${topSeedLines}${guidanceBlock}\n禁止出现的歌手（及上面已出现的歌手）：${blockedLine}\n请结合用户曲库品味与上述方向偏好，推荐 10 位契合当下口味、真实存在且尚未出现在上述列表中的歌手或乐队。\n硬性要求：\n1. 严禁编造歌手名、严禁推荐无名素人/网络翻唱/山寨账号；\n2. 严格输出 JSON 数组，每项格式：{"artist":"歌手名","reason":"不超过18字的简短中文推荐理由"}，不要输出任何额外文字或 markdown。`;
+      ? `用户目前曲库歌手较少（冷启动场景）。\n已有歌手：${topSeedLines || '暂无'}${guidanceBlock}\n禁止出现的歌手：${blockedLine}\n请推荐 10 位口碑极高、真实存在的实力歌手或乐队，并为今天这张私人黑胶合辑起一个自然、有唱片感、不油腻的中文专辑标题（6到14字，不要带书名号或引号）。\n硬性要求：\n1. 严禁编造歌手名、严禁推荐无名素人/翻唱博主/山寨账号；\n2. 严格输出 JSON 对象：{"vinylTitle":"简短黑胶标题","artists":[{"artist":"歌手名","reason":"不超过18字的简短中文推荐理由"}]}，不要输出任何额外文字或 markdown。`
+      : `以下是用户曲库中的代表歌手：\n${topSeedLines}${guidanceBlock}\n禁止出现的歌手（及上面已出现的歌手）：${blockedLine}\n请结合用户曲库品味与上述方向偏好，推荐 10 位契合当下口味、真实存在且尚未出现在上述列表中的歌手或乐队，并为今天这张私人黑胶合辑起一个自然、有唱片感、不油腻的中文专辑标题（6到14字，不要带书名号或引号）。\n硬性要求：\n1. 严禁编造歌手名、严禁推荐无名素人/网络翻唱/山寨账号；\n2. 严格输出 JSON 对象：{"vinylTitle":"简短黑胶标题","artists":[{"artist":"歌手名","reason":"不超过18字的简短中文推荐理由"}]}，不要输出任何额外文字或 markdown。`;
 
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -1523,7 +1877,7 @@ export class DailyDiscoveryService {
               {
                 role: 'system',
                 content:
-                  'You are a music curator. Return ONLY a valid JSON array of { "artist": string, "reason": string }. Never recommend tribute bands, karaoke channels, or blocked artists.',
+                  'You are a music curator. Return ONLY valid JSON: { "vinylTitle": string, "artists": [{ "artist": string, "reason": string }] }. Never recommend tribute bands, karaoke channels, or blocked artists.',
               },
               { role: 'user', content: userPrompt },
             ],
@@ -1531,24 +1885,133 @@ export class DailyDiscoveryService {
         },
         { retries: 0, timeoutMs: 25_000 },
       );
-      if (!res.ok) return [];
+      if (!res.ok) return { artists: [], vinylTitle: null };
       const json = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
       const content = json?.choices?.[0]?.message?.content?.trim() || '';
-      const arrMatch = content.match(/\[[\s\S]*\]/);
-      if (!arrMatch) return [];
-      const parsed = JSON.parse(arrMatch[0]) as Array<{ artist?: string; reason?: string }>;
-      if (!Array.isArray(parsed)) return [];
-      return parsed
+      const cleaned = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+
+      let rawList: Array<{ artist?: string; reason?: string }> = [];
+      let vinylTitle: string | null = null;
+
+      try {
+        const objMatch = cleaned.match(/\{[\s\S]*\}/);
+        const directParsed = JSON.parse(objMatch ? objMatch[0] : cleaned) as
+          | { vinylTitle?: unknown; title?: unknown; artists?: Array<{ artist?: string; reason?: string }> }
+          | Array<{ artist?: string; reason?: string }>;
+        if (Array.isArray(directParsed)) {
+          rawList = directParsed;
+        } else if (directParsed && typeof directParsed === 'object') {
+          if (Array.isArray(directParsed.artists)) {
+            rawList = directParsed.artists;
+          }
+          const candidateTitle = String(directParsed.vinylTitle ?? directParsed.title ?? '')
+            .replace(/^["'「『《]+|["'」』》]+$/g, '')
+            .trim();
+          if (candidateTitle.length >= 2 && candidateTitle.length <= 32) {
+            vinylTitle = candidateTitle;
+          }
+        }
+      } catch {
+        const arrMatch = cleaned.match(/\[[\s\S]*\]/);
+        if (arrMatch) {
+          const parsed = JSON.parse(arrMatch[0]) as Array<{ artist?: string; reason?: string }>;
+          if (Array.isArray(parsed)) rawList = parsed;
+        }
+      }
+
+      const artists = rawList
         .map((item) => ({
           artist: String(item?.artist ?? '').trim(),
           reason: String(item?.reason ?? '').trim() || 'AI 相似曲风与节奏推荐',
         }))
         .filter((x) => x.artist.length > 0 && x.artist.length <= 60);
+      return { artists, vinylTitle };
     } catch {
-      return [];
+      return { artists: [], vinylTitle: null };
     }
+  }
+
+  private buildDynamicVinylTitle(params: {
+    runDate: string;
+    themeId?: string | null;
+    themeLabel?: string | null;
+    tracks: DailyDiscoveryTrackDto[];
+    familiarCount: number;
+    exploreCount: number;
+  }): string | null {
+    const { runDate, themeId, themeLabel, tracks, familiarCount, exploreCount } = params;
+    if (tracks.length === 0) return null;
+
+    // Pick top 1-2 representative artists actually featured on this pressing
+    const artistCounts = new Map<string, number>();
+    for (const tr of tracks) {
+      const primary = tr.artists[0]?.trim();
+      if (!primary) continue;
+      artistCounts.set(primary, (artistCounts.get(primary) ?? 0) + 1);
+    }
+    const topArtists = Array.from(artistCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 2)
+      .map(([name]) => name);
+    const leadLabel =
+      topArtists.length >= 2
+        ? `${topArtists[0]}、${topArtists[1]}`
+        : topArtists[0] ?? '';
+
+    const hash = Array.from(runDate).reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 7);
+    const count = tracks.length;
+
+    if (themeId === 'hits_catchup') {
+      const variants = [
+        leadLabel ? `${leadLabel}等 ${count} 首漏网热单补齐` : `${count} 首人气漏网曲补齐`,
+        leadLabel ? `给 ${leadLabel} 补上的 ${count} 首遗漏主打` : `${count} 首熟悉声线的补漏合辑`,
+      ];
+      return variants[Math.abs(hash) % variants.length]!;
+    }
+    if (themeId === 'deep_cuts') {
+      const variants = [
+        leadLabel ? `${leadLabel}的 B 面深潜 · ${count} 首` : `${count} 首专辑 B 面遗珠深潜`,
+        leadLabel ? `避开主打：${leadLabel}等 ${count} 首冷门佳作` : `${count} 首低传唱度专辑遗珠`,
+      ];
+      return variants[Math.abs(hash) % variants.length]!;
+    }
+    if (themeId === 'recent_boost') {
+      return leadLabel
+        ? `顺着近期单曲循环：${leadLabel}等 ${count} 首`
+        : `围绕近期口味延伸的 ${count} 首新选`;
+    }
+    if (themeId === 'similar_roam') {
+      return leadLabel
+        ? `从 ${leadLabel} 出发的 ${count} 首同频漫游`
+        : `${count} 首同频声线漫游选辑`;
+    }
+    if (themeId === 'cross_genre') {
+      return leadLabel
+        ? `跨界听感实验：${leadLabel}与 ${exploreCount} 首破圈新声`
+        : `${count} 首跨风格破圈选辑`;
+    }
+    if (themeId === 'nostalgic_gems') {
+      return leadLabel
+        ? `时光倒带：${leadLabel}等 ${count} 首老唱片拾遗`
+        : `${count} 首年代老唱片拾遗`;
+    }
+    if (themeId === 'weekend_mix') {
+      return leadLabel
+        ? `周末黑胶慢听：${leadLabel}等 ${count} 首`
+        : `周末松弛听感 · ${count} 首私享`;
+    }
+
+    if (exploreCount > familiarCount && exploreCount > 0) {
+      return leadLabel
+        ? `${leadLabel}领衔 · ${count} 首破圈新声发现`
+        : `${count} 首新声破圈私享唱盘`;
+    }
+    if (themeLabel && leadLabel) {
+      return `${themeLabel}：${leadLabel}等 ${count} 首`;
+    }
+    return leadLabel ? `${leadLabel}等 ${count} 首私享选辑` : `${count} 首今日私享选辑`;
   }
 
   // ---------------------------------------------------------------------------
@@ -1838,6 +2301,7 @@ export class DailyDiscoveryService {
 
     // 2. Exploration & Cold-Start artists (Recent Listening + AI + QQ/Deezer Similar Artist Graph)
     let aiUsed = false;
+    let aiVinylTitle: string | null = null;
     const remainingForExplore = targetTotal - selected.length;
     if (remainingForExplore > 0 && (exploreSlotsTarget > 0 || coldStart || selected.length < targetTotal)) {
       const existingArtistKeys = new Set(fallbackFavorites.map((a) => normalizeArtistKey(a.name)));
@@ -1882,7 +2346,7 @@ export class DailyDiscoveryService {
       if (cfg.useAiExplore) {
         const aiSettings = this.syncService.getAiSettingsForScope('discovery');
         if (aiSettings.mode !== 'disabled') {
-          const aiSuggestions = await this.suggestArtistsWithAi({
+          const aiResult = await this.suggestArtistsWithAi({
             aiSettings,
             favoriteArtists: fallbackFavorites,
             blockedArtists: cfg.blockedArtists,
@@ -1893,9 +2357,12 @@ export class DailyDiscoveryService {
             weeklyThemeHint: weeklyTheme?.promptHint,
             recentListeningArtists: recentListening.map((r) => r.artist),
           });
-          if (aiSuggestions.length > 0) {
+          if (aiResult.vinylTitle) {
+            aiVinylTitle = aiResult.vinylTitle;
+          }
+          if (aiResult.artists.length > 0) {
             aiUsed = true;
-            for (const s of aiSuggestions) {
+            for (const s of aiResult.artists) {
               pushExploreCandidate(s.artist, 'AI_EXPLORE', s.artist, `AI 推荐：${s.reason}`, 2.1);
             }
           }
@@ -1990,6 +2457,17 @@ export class DailyDiscoveryService {
       createdAt: now,
     }));
 
+    const finalVinylTitle =
+      aiVinylTitle ??
+      this.buildDynamicVinylTitle({
+        runDate,
+        themeId: weeklyTheme?.id ?? null,
+        themeLabel,
+        tracks: insertedTracks,
+        familiarCount,
+        exploreCount,
+      });
+
     this.ctx.db
       .insert(dailyDiscoveryRuns)
       .values({
@@ -2002,6 +2480,7 @@ export class DailyDiscoveryService {
         exploreArtistCount: exploreCount,
         aiUsed,
         themeLabel,
+        vinylTitle: finalVinylTitle,
         pushedTargetsJson: '[]',
         summary:
           insertedTracks.length > 0
@@ -2011,30 +2490,32 @@ export class DailyDiscoveryService {
       })
       .run();
 
-    for (const tr of insertedTracks) {
-      this.ctx.db
-        .insert(dailyDiscoveryTracks)
-        .values({
-          id: tr.id,
-          runId: tr.runId,
-          runDate: tr.runDate,
-          position: tr.position,
-          title: tr.title,
-          artistsJson: JSON.stringify(tr.artists),
-          album: tr.album ?? null,
-          durationMs: tr.durationMs ?? null,
-          isrc: tr.isrc ?? null,
-          coverUrl: tr.coverUrl ?? null,
-          previewUrl: tr.previewUrl ?? null,
-          sourceKind: tr.sourceKind,
-          seedArtist: tr.seedArtist,
-          reason: tr.reason,
-          platformLinksJson: JSON.stringify(tr.platformLinks),
-          savedToPlaylistsJson: '[]',
-          createdAt: tr.createdAt,
-        })
-        .run();
-    }
+    this.ctx.sqlite.transaction(() => {
+      for (const tr of insertedTracks) {
+        this.ctx.db
+          .insert(dailyDiscoveryTracks)
+          .values({
+            id: tr.id,
+            runId: tr.runId,
+            runDate: tr.runDate,
+            position: tr.position,
+            title: tr.title,
+            artistsJson: JSON.stringify(tr.artists),
+            album: tr.album ?? null,
+            durationMs: tr.durationMs ?? null,
+            isrc: tr.isrc ?? null,
+            coverUrl: tr.coverUrl ?? null,
+            previewUrl: tr.previewUrl ?? null,
+            sourceKind: tr.sourceKind,
+            seedArtist: tr.seedArtist,
+            reason: tr.reason,
+            platformLinksJson: JSON.stringify(tr.platformLinks),
+            savedToPlaylistsJson: '[]',
+            createdAt: tr.createdAt,
+          })
+          .run();
+      }
+    })();
 
     // 4. Push today's playlist to each configured target app (QQ Music, Spotify, etc.)
     const pushedTargets: DailyDiscoveryPushResultDto[] = [];
@@ -2108,6 +2589,7 @@ export class DailyDiscoveryService {
       exploreArtistCount: exploreCount,
       aiUsed,
       themeLabel,
+      vinylTitle: finalVinylTitle,
       pushedTargets,
       summary: finalSummary,
       createdAt: now,
@@ -2467,6 +2949,7 @@ export class DailyDiscoveryService {
       exploreArtistCount: row.exploreArtistCount,
       aiUsed: Boolean(row.aiUsed),
       themeLabel: row.themeLabel ?? null,
+      vinylTitle: row.vinylTitle ?? null,
       pushedTargets: safeParseJson<DailyDiscoveryPushResultDto[]>(row.pushedTargetsJson, []),
       summary: row.summary,
       createdAt: row.createdAt,
@@ -2585,68 +3068,70 @@ export class DailyDiscoveryService {
     let newlySavedCount = 0;
     const updatedTrackIds: string[] = [];
 
-    for (const tr of tracks) {
-      let matchedRef: LibPlaylistRef | undefined;
+    this.ctx.sqlite.transaction(() => {
+      for (const tr of tracks) {
+        let matchedRef: LibPlaylistRef | undefined;
 
-      // 1. Exact platform:trackId match
-      for (const [plat, link] of Object.entries(tr.platformLinks)) {
-        if (!link?.trackId) continue;
-        const found = byPlatformKey.get(`${plat}:${link.trackId}`);
-        if (found) {
-          matchedRef = found;
-          break;
+        // 1. Exact platform:trackId match
+        for (const [plat, link] of Object.entries(tr.platformLinks)) {
+          if (!link?.trackId) continue;
+          const found = byPlatformKey.get(`${plat}:${link.trackId}`);
+          if (found) {
+            matchedRef = found;
+            break;
+          }
         }
-      }
-      // 2. Exact ISRC match
-      if (!matchedRef && tr.isrc) {
-        matchedRef = byIsrc.get(tr.isrc.trim().toUpperCase());
-      }
-      // 3. Normalized title + artist match
-      if (!matchedRef) {
-        const normTitle = normalizeDiscoveryToken(tr.title);
-        if (normTitle) {
-          for (const artist of tr.artists) {
-            const aKey = normalizeArtistKey(artist);
-            if (!aKey) continue;
-            const found = byTitleArtist.get(`${normTitle}::${aKey}`);
-            if (found) {
-              matchedRef = found;
-              break;
+        // 2. Exact ISRC match
+        if (!matchedRef && tr.isrc) {
+          matchedRef = byIsrc.get(tr.isrc.trim().toUpperCase());
+        }
+        // 3. Normalized title + artist match
+        if (!matchedRef) {
+          const normTitle = normalizeDiscoveryToken(tr.title);
+          if (normTitle) {
+            for (const artist of tr.artists) {
+              const aKey = normalizeArtistKey(artist);
+              if (!aKey) continue;
+              const found = byTitleArtist.get(`${normTitle}::${aKey}`);
+              if (found) {
+                matchedRef = found;
+                break;
+              }
             }
           }
         }
+
+        if (!matchedRef) continue;
+        if (skipPlaylistKeys?.has(`${matchedRef.accountId}:${matchedRef.playlistId}`)) continue;
+        const alreadyRecorded = tr.savedToPlaylists.some(
+          (s) =>
+            (s.accountId === matchedRef!.accountId && s.playlistId === matchedRef!.playlistId) ||
+            (s.platform === matchedRef!.platform &&
+              s.playlistName.trim().toLowerCase() === matchedRef!.playlistName.trim().toLowerCase()),
+        );
+        if (alreadyRecorded) continue;
+
+        const nextSaved: DailyDiscoverySavedRecordDto[] = [
+          ...tr.savedToPlaylists,
+          {
+            accountId: matchedRef.accountId,
+            platform: matchedRef.platform,
+            playlistId: matchedRef.playlistId,
+            playlistName: matchedRef.playlistName,
+            savedAt: now,
+            source: 'app_sync',
+          },
+        ];
+        tr.savedToPlaylists = nextSaved;
+        this.ctx.db
+          .update(dailyDiscoveryTracks)
+          .set({ savedToPlaylistsJson: JSON.stringify(nextSaved) })
+          .where(eq(dailyDiscoveryTracks.id, tr.id))
+          .run();
+        newlySavedCount++;
+        updatedTrackIds.push(tr.id);
       }
-
-      if (!matchedRef) continue;
-      if (skipPlaylistKeys?.has(`${matchedRef.accountId}:${matchedRef.playlistId}`)) continue;
-      const alreadyRecorded = tr.savedToPlaylists.some(
-        (s) =>
-          (s.accountId === matchedRef!.accountId && s.playlistId === matchedRef!.playlistId) ||
-          (s.platform === matchedRef!.platform &&
-            s.playlistName.trim().toLowerCase() === matchedRef!.playlistName.trim().toLowerCase()),
-      );
-      if (alreadyRecorded) continue;
-
-      const nextSaved: DailyDiscoverySavedRecordDto[] = [
-        ...tr.savedToPlaylists,
-        {
-          accountId: matchedRef.accountId,
-          platform: matchedRef.platform,
-          playlistId: matchedRef.playlistId,
-          playlistName: matchedRef.playlistName,
-          savedAt: now,
-          source: 'app_sync',
-        },
-      ];
-      tr.savedToPlaylists = nextSaved;
-      this.ctx.db
-        .update(dailyDiscoveryTracks)
-        .set({ savedToPlaylistsJson: JSON.stringify(nextSaved) })
-        .where(eq(dailyDiscoveryTracks.id, tr.id))
-        .run();
-      newlySavedCount++;
-      updatedTrackIds.push(tr.id);
-    }
+    })();
 
     return { newlySavedCount, updatedTrackIds };
   }
@@ -2807,61 +3292,63 @@ export class DailyDiscoveryService {
     }
 
     const now = Date.now();
-    for (const tr of tracks) {
-      let modified = false;
-      let nextSaved = [...tr.savedToPlaylists];
+    this.ctx.sqlite.transaction(() => {
+      for (const tr of tracks) {
+        let modified = false;
+        let nextSaved = [...tr.savedToPlaylists];
 
-      for (const pl of fetchedPlaylists) {
-        const platformLink = tr.platformLinks[pl.platform];
-        let matched = Boolean(platformLink?.trackId && pl.trackIds.has(String(platformLink.trackId)));
-        if (!matched && tr.isrc && pl.isrcs.has(tr.isrc.trim().toUpperCase())) {
-          matched = true;
-        }
-        if (!matched) {
-          const normTitle = normalizeDiscoveryToken(tr.title);
-          if (normTitle) {
-            for (const artist of tr.artists) {
-              const aKey = normalizeArtistKey(artist);
-              if (aKey && pl.titleArtistKeys.has(`${normTitle}::${aKey}`)) {
-                matched = true;
-                break;
+        for (const pl of fetchedPlaylists) {
+          const platformLink = tr.platformLinks[pl.platform];
+          let matched = Boolean(platformLink?.trackId && pl.trackIds.has(String(platformLink.trackId)));
+          if (!matched && tr.isrc && pl.isrcs.has(tr.isrc.trim().toUpperCase())) {
+            matched = true;
+          }
+          if (!matched) {
+            const normTitle = normalizeDiscoveryToken(tr.title);
+            if (normTitle) {
+              for (const artist of tr.artists) {
+                const aKey = normalizeArtistKey(artist);
+                if (aKey && pl.titleArtistKeys.has(`${normTitle}::${aKey}`)) {
+                  matched = true;
+                  break;
+                }
               }
             }
           }
-        }
 
-        const existingIdx = nextSaved.findIndex(
-          (s) => s.accountId === pl.accountId && s.playlistId === pl.playlistId,
-        );
-        if (matched) {
-          if (existingIdx === -1) {
-            nextSaved.push({
-              accountId: pl.accountId,
-              platform: pl.platform,
-              playlistId: pl.playlistId,
-              playlistName: pl.playlistName,
-              savedAt: now,
-              source: 'app_sync',
-            });
-            newlySavedCount++;
+          const existingIdx = nextSaved.findIndex(
+            (s) => s.accountId === pl.accountId && s.playlistId === pl.playlistId,
+          );
+          if (matched) {
+            if (existingIdx === -1) {
+              nextSaved.push({
+                accountId: pl.accountId,
+                platform: pl.platform,
+                playlistId: pl.playlistId,
+                playlistName: pl.playlistName,
+                savedAt: now,
+                source: 'app_sync',
+              });
+              newlySavedCount++;
+              modified = true;
+            }
+          } else if (existingIdx !== -1 && nextSaved[existingIdx]!.source === 'app_sync') {
+            nextSaved = nextSaved.filter((_, idx) => idx !== existingIdx);
+            removedCount++;
             modified = true;
           }
-        } else if (existingIdx !== -1 && nextSaved[existingIdx]!.source === 'app_sync') {
-          nextSaved = nextSaved.filter((_, idx) => idx !== existingIdx);
-          removedCount++;
-          modified = true;
+        }
+
+        if (modified) {
+          tr.savedToPlaylists = nextSaved;
+          this.ctx.db
+            .update(dailyDiscoveryTracks)
+            .set({ savedToPlaylistsJson: JSON.stringify(nextSaved) })
+            .where(eq(dailyDiscoveryTracks.id, tr.id))
+            .run();
         }
       }
-
-      if (modified) {
-        tr.savedToPlaylists = nextSaved;
-        this.ctx.db
-          .update(dailyDiscoveryTracks)
-          .set({ savedToPlaylistsJson: JSON.stringify(nextSaved) })
-          .where(eq(dailyDiscoveryTracks.id, tr.id))
-          .run();
-      }
-    }
+    })();
 
     // Reconcile remaining playlists (not fetched live above) from local library cache
     const fetchedKeys = new Set(fetchedPlaylists.map((p) => `${p.accountId}:${p.playlistId}`));
@@ -2907,15 +3394,23 @@ export class DailyDiscoveryService {
   }
 
   getHistory(params?: { search?: string; limit?: number }): DailyDiscoveryHistoryResponseDto {
+    const userId = getCurrentUserId();
     const limit = Math.max(1, Math.min(90, params?.limit ?? 30));
-    const allRuns = this.ctx.db
+
+    const totalRow = this.ctx.sqlite
+      .prepare('SELECT COUNT(*) AS cnt FROM daily_discovery_runs WHERE user_id = ?')
+      .get(userId) as { cnt: number } | undefined;
+    const totalRuns = totalRow?.cnt ?? 0;
+
+    const pagedRuns = this.ctx.db
       .select()
       .from(dailyDiscoveryRuns)
-      .where(eq(dailyDiscoveryRuns.userId, getCurrentUserId()))
+      .where(eq(dailyDiscoveryRuns.userId, userId))
       .orderBy(desc(dailyDiscoveryRuns.runDate), desc(dailyDiscoveryRuns.createdAt))
+      .limit(limit)
       .all();
 
-    const runs = allRuns.slice(0, limit).map((r, idx) => {
+    const runs = pagedRuns.map((r, idx) => {
       if (idx === 0) {
         const tRows = this.ctx.db
           .select()
@@ -2934,34 +3429,73 @@ export class DailyDiscoveryService {
     let matchedTracks: DailyDiscoveryTrackDto[] | undefined;
     if (query) {
       const simplifiedQ = toSimplifiedChinese(query).toLowerCase();
-      const ownedRunIds = allRuns.map((r) => r.id);
-      const allTrackRows =
-        ownedRunIds.length > 0
-          ? this.ctx.db
-              .select()
-              .from(dailyDiscoveryTracks)
-              .where(inArray(dailyDiscoveryTracks.runId, ownedRunIds))
-              .orderBy(desc(dailyDiscoveryTracks.runDate), desc(dailyDiscoveryTracks.createdAt))
-              .all()
-          : [];
-      matchedTracks = allTrackRows
-        .map((r) => this.mapTrackRow(r))
-        .filter((tr) => {
-          const hay = toSimplifiedChinese(
-            `${tr.title} ${tr.artists.join(' ')} ${tr.album ?? ''} ${tr.seedArtist} ${tr.reason} ${tr.runDate}`,
-          ).toLowerCase();
-          return hay.includes(simplifiedQ);
-        })
-        .slice(0, 100);
-      if (matchedTracks.length > 0) {
-        this.reconcileTracksWithLibrary(matchedTracks);
+      const escapeLike = (s: string) => `%${s.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+      const likeRaw = escapeLike(query);
+      const likeSimp = escapeLike(simplifiedQ);
+
+      const likeClauses = [
+        "t.title LIKE ? ESCAPE '\\'",
+        "t.artists_json LIKE ? ESCAPE '\\'",
+        "COALESCE(t.album, '') LIKE ? ESCAPE '\\'",
+        "t.seed_artist LIKE ? ESCAPE '\\'",
+        "t.reason LIKE ? ESCAPE '\\'",
+        "t.run_date LIKE ? ESCAPE '\\'",
+      ];
+      const sqlParams: unknown[] = [userId, likeRaw, likeRaw, likeRaw, likeRaw, likeRaw, likeRaw];
+      if (likeSimp !== likeRaw) {
+        likeClauses.push(
+          "t.title LIKE ? ESCAPE '\\'",
+          "t.artists_json LIKE ? ESCAPE '\\'",
+          "COALESCE(t.album, '') LIKE ? ESCAPE '\\'",
+          "t.seed_artist LIKE ? ESCAPE '\\'",
+          "t.reason LIKE ? ESCAPE '\\'",
+        );
+        sqlParams.push(likeSimp, likeSimp, likeSimp, likeSimp, likeSimp);
+      }
+
+      const candidateIdRows = this.ctx.sqlite
+        .prepare(
+          `SELECT t.id
+           FROM daily_discovery_tracks t
+           JOIN daily_discovery_runs r ON r.id = t.run_id
+           WHERE r.user_id = ?
+             AND (${likeClauses.join(' OR ')})
+           ORDER BY t.run_date DESC, t.created_at DESC
+           LIMIT 200`,
+        )
+        .all(...sqlParams) as Array<{ id: string }>;
+
+      const candidateIds = candidateIdRows.map((row) => row.id);
+      if (candidateIds.length > 0) {
+        const fetchedRows = this.ctx.db
+          .select()
+          .from(dailyDiscoveryTracks)
+          .where(inArray(dailyDiscoveryTracks.id, candidateIds))
+          .all();
+        const rowById = new Map(fetchedRows.map((row) => [row.id, row]));
+        matchedTracks = candidateIds
+          .map((id) => rowById.get(id))
+          .filter((row): row is typeof dailyDiscoveryTracks.$inferSelect => Boolean(row))
+          .map((r) => this.mapTrackRow(r))
+          .filter((tr) => {
+            const hay = toSimplifiedChinese(
+              `${tr.title} ${tr.artists.join(' ')} ${tr.album ?? ''} ${tr.seedArtist} ${tr.reason} ${tr.runDate}`,
+            ).toLowerCase();
+            return hay.includes(simplifiedQ);
+          })
+          .slice(0, 100);
+        if (matchedTracks.length > 0) {
+          this.reconcileTracksWithLibrary(matchedTracks);
+        }
+      } else {
+        matchedTracks = [];
       }
     }
 
     return {
       runs,
       ...(matchedTracks ? { matchedTracks } : {}),
-      totalRuns: allRuns.length,
+      totalRuns,
     };
   }
 
@@ -2999,6 +3533,14 @@ export class DailyDiscoveryService {
       .where(eq(dailyDiscoveryTracks.id, params.trackId))
       .get();
     if (!row) {
+      throw new DailyDiscoveryError('未找到该历史推荐曲目', 404);
+    }
+    const parentRun = this.ctx.db
+      .select({ userId: dailyDiscoveryRuns.userId })
+      .from(dailyDiscoveryRuns)
+      .where(eq(dailyDiscoveryRuns.id, row.runId))
+      .get();
+    if (!parentRun || parentRun.userId !== getCurrentUserId()) {
       throw new DailyDiscoveryError('未找到该历史推荐曲目', 404);
     }
 

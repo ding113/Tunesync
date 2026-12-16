@@ -25,6 +25,7 @@ import {
   dailyMixConfigs,
   dailyMixSources,
   platformAccounts,
+  syncRules,
   type DbContext,
 } from '../db/index.js';
 import type { AdapterRegistry } from '../adapters/index.js';
@@ -348,6 +349,10 @@ function isPublicOnlyAccount(platform: Platform, authMode: string | null | undef
 
 export class DailyMixService {
   private readonly inFlightFetches = new Map<string, Promise<CanonicalTrack[]>>();
+  private readonly savedPlatformsCache = new Map<
+    string,
+    { fingerprint: string; expiresAt: number; value: SavedPlatformsIndex }
+  >();
 
   constructor(
     private readonly ctx: DbContext,
@@ -515,22 +520,48 @@ export class DailyMixService {
     const byIsrc = new Map<string, Set<Platform>>();
     const byTitleArtist = new Map<string, Set<Platform>>();
 
+    const userRuleIds = this.ctx.db
+      .select({ id: syncRules.id })
+      .from(syncRules)
+      .where(eq(syncRules.userId, userId))
+      .all()
+      .map((r) => r.id);
+
+    if (userRuleIds.length === 0) {
+      this.savedPlatformsCache.delete(userId);
+      return { byIsrc, byTitleArtist };
+    }
+
+    const placeholders = userRuleIds.map(() => '?').join(',');
+    const fpRow = this.ctx.sqlite
+      .prepare(
+        `SELECT COUNT(*) || ':' || COALESCE(MAX(last_synced_at), 0) AS fp
+         FROM sync_track_mappings
+         WHERE rule_id IN (${placeholders})`,
+      )
+      .get(...userRuleIds) as { fp: string } | undefined;
+    const fingerprint = `${userRuleIds.join(',')}|${fpRow?.fp ?? '0:0'}`;
+    const now = Date.now();
+    const cached = this.savedPlatformsCache.get(userId);
+    if (cached && cached.expiresAt > now && cached.fingerprint === fingerprint) {
+      return cached.value;
+    }
+
     const rows = this.ctx.sqlite
       .prepare(
-        `WITH owned AS (
-           SELECT m.source_track_key, m.target_track_key
-           FROM sync_track_mappings m JOIN sync_rules r ON r.id = m.rule_id
-           WHERE r.user_id = ?
-         )
-         SELECT DISTINCT t.platform, t.title, t.artists_json, t.isrc
-         FROM track_catalog_cache t
-         WHERE t.cache_key IN (
-           SELECT source_track_key FROM owned
-           UNION ALL
-           SELECT target_track_key FROM owned
-         )`,
+        `SELECT DISTINCT t.platform, t.title, t.artists_json, t.isrc
+         FROM (
+           SELECT source_track_key AS track_key
+           FROM sync_track_mappings
+           WHERE rule_id IN (${placeholders})
+           UNION
+           SELECT target_track_key AS track_key
+           FROM sync_track_mappings
+           WHERE rule_id IN (${placeholders}) AND target_track_key IS NOT NULL
+         ) k
+         JOIN track_catalog_cache t ON t.cache_key = k.track_key`,
       )
-      .all(userId) as Array<{
+      .all(...userRuleIds, ...userRuleIds) as Array<{
       platform: Platform;
       title: string;
       artists_json: string;
@@ -564,7 +595,16 @@ export class DailyMixService {
       }
     }
 
-    return { byIsrc, byTitleArtist };
+    const result: SavedPlatformsIndex = { byIsrc, byTitleArtist };
+    if (this.savedPlatformsCache.size > 64) {
+      this.savedPlatformsCache.clear();
+    }
+    this.savedPlatformsCache.set(userId, {
+      fingerprint,
+      expiresAt: now + 15_000,
+      value: result,
+    });
+    return result;
   }
 
   private async fetchDailySourceTracksDeduplicated(

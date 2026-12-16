@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowLeftRight,
@@ -16,6 +16,7 @@ import {
   GripVertical,
   History,
   Layers,
+  Link2,
   ListMusic,
   Moon,
   Pencil,
@@ -26,6 +27,7 @@ import {
   RotateCcw,
   Search,
   Square,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -42,12 +44,12 @@ import {
   type RuleDiffDuplicateItem,
   type RuleSourceInput,
   type SyncMode,
-  type SyncProgressEvent,
   type SyncRuleDto,
   type SyncRunDto,
   type VideoMatchOptions,
 } from '@tunesync/shared';
 import { api } from '../api';
+import { getSseEventCountSnapshot, useSseEventCount } from '../sse-store';
 import {
   DEFAULT_VIDEO_MATCH_OPTIONS,
   VideoMatchOptionsPanel,
@@ -58,18 +60,31 @@ import {
   VersionPriorityPicker,
   type VersionPriorityValue,
 } from '../components/VersionPriorityPicker';
-import { EphemeralArchivePanel } from '../components/EphemeralArchivePanel';
+import type { EphemeralArchivePanelHandle } from '../components/EphemeralArchivePanel';
+import { ReelToReelRulesDeck } from '../components/ReelToReelRulesDeck';
 import { SyncRulesEmblem } from '../components/EmptyIllustrations';
-import { VideoCreatorFeedPanel } from '../components/VideoCreatorFeedPanel';
-import { HistoryPage } from './HistoryPage';
+import type { HistoryPageHandle } from './HistoryPage';
+
+const EphemeralArchivePanel = lazy(() =>
+  import('../components/EphemeralArchivePanel').then((m) => ({
+    default: m.EphemeralArchivePanel,
+  })),
+);
+const VideoCreatorFeedPanel = lazy(() =>
+  import('../components/VideoCreatorFeedPanel').then((m) => ({
+    default: m.VideoCreatorFeedPanel,
+  })),
+);
+const HistoryPage = lazy(() =>
+  import('./HistoryPage').then((m) => ({ default: m.HistoryPage })),
+);
 import {
   formatDuration,
   getPlatformLabel,
+  getSyncModeLabels,
   getVersionPolicyLabel,
   MappingStatusBadge,
   PlatformBadge,
-  SYNC_MODE_LABELS,
-  SYNC_MODE_LABELS_EN,
   SyncModeBadge,
   VersionBadge,
 } from '../components/Badges';
@@ -88,6 +103,7 @@ import {
   Input,
   Modal,
   PageHeader,
+  PageSuspenseFallback,
   PageTabs,
   Pill,
   SegmentedControl,
@@ -106,8 +122,6 @@ interface Props {
   accounts: PlatformAccountDto[];
   rules: SyncRuleDto[];
   runs: SyncRunDto[];
-  events: SyncProgressEvent[];
-  onClearEvents: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
   onSyncRule: (ruleId: string) => void;
@@ -117,6 +131,24 @@ interface Props {
   busyRuleIds: ReadonlySet<string>;
   initialTab?: RulesSubTab;
   initialTabNonce?: number;
+}
+
+function makeDiffDupKey(item: RuleDiffDuplicateItem, idx: number): string {
+  return `${item.side}:${item.track.trackId}:${idx}`;
+}
+
+function RulesLiveLogsLabel({ terminalOpen }: { terminalOpen: boolean }) {
+  const { t } = useI18n();
+  const count = useSseEventCount();
+  return (
+    <>
+      {terminalOpen
+        ? t('history.hideLiveLogs')
+        : t('history.liveLogs', {
+            eventsLength: count > 0 ? ` (${count})` : '',
+          })}
+    </>
+  );
 }
 
 interface TargetSlot {
@@ -241,8 +273,6 @@ export function RulesPage({
   accounts,
   rules,
   runs,
-  events,
-  onClearEvents,
   onRefresh,
   onNotify,
   onSyncRule,
@@ -254,7 +284,7 @@ export function RulesPage({
   initialTabNonce,
 }: Props) {
   const { t, isEn, locale } = useI18n();
-  const syncModeLabels = isEn ? SYNC_MODE_LABELS_EN : SYNC_MODE_LABELS;
+  const syncModeLabels = getSyncModeLabels(isEn);
 
   const [rulesTab, setRulesTab] = useState<RulesSubTab>(() => {
     if (initialTab) return initialTab;
@@ -344,6 +374,15 @@ export function RulesPage({
     }
   };
 
+  const ephemeralPanelRef = useRef<EphemeralArchivePanelHandle | null>(null);
+  const [ephemeralScanning, setEphemeralScanning] = useState(false);
+  const historyPageRef = useRef<HistoryPageHandle | null>(null);
+  const [historyTerminalOpen, setHistoryTerminalOpen] = useState(
+    () => getSseEventCountSnapshot() > 0,
+  );
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const hasWritableAccounts = accounts.some((a) => a.authMode !== 'public_only');
+
   const [name, setName] = useState('');
   const [sourceAccountId, setSourceAccountId] = useState('');
 
@@ -383,7 +422,7 @@ export function RulesPage({
             className={cn(
               'rounded-xl border p-3.5 text-left transition-all cursor-pointer flex flex-col gap-1.5',
               active
-                ? 'border-blue-500 dark:border-blue-400 bg-blue-50/50 dark:bg-blue-950/25 ring-1 ring-blue-500/20'
+                ? 'border-[#c84d20] dark:border-zinc-600 bg-stone-100/50 dark:bg-zinc-800/25 ring-1 ring-[#d85a2b]/20'
                 : 'border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950 hover:border-slate-300 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-900/80',
             )}
           >
@@ -393,7 +432,7 @@ export function RulesPage({
                   className={cn(
                     'size-6 rounded-lg grid place-items-center shrink-0',
                     active
-                      ? 'bg-blue-600 text-white dark:bg-blue-500'
+                      ? 'bg-stone-900 text-white dark:bg-[#d85a2b]'
                       : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300',
                   )}
                 >
@@ -407,7 +446,7 @@ export function RulesPage({
                 className={cn(
                   'text-[10.5px] px-1.5 py-0.5 rounded-md shrink-0 font-medium',
                   active
-                    ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/60 dark:text-blue-300'
+                    ? 'bg-stone-200/80 text-[#b9481d] dark:bg-zinc-800/60 dark:text-[#f09a75]'
                     : 'bg-slate-200/70 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400',
                 )}
               >
@@ -491,9 +530,110 @@ export function RulesPage({
     'onlyInSource',
   );
   const [diffSearch, setDiffSearch] = useState('');
+  const [debouncedDiffSearch, setDebouncedDiffSearch] = useState('');
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
   const [selectedDupKeys, setSelectedDupKeys] = useState<string[]>([]);
+  const [diffRenderLimit, setDiffRenderLimit] = useState(150);
+  const selectedSourceSet = useMemo(() => new Set(selectedSourceIds), [selectedSourceIds]);
+  const selectedTargetSet = useMemo(() => new Set(selectedTargetIds), [selectedTargetIds]);
+  const selectedDupSet = useMemo(() => new Set(selectedDupKeys), [selectedDupKeys]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedDiffSearch(diffSearch.trim().toLowerCase());
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [diffSearch]);
+
+  useEffect(() => {
+    setDiffRenderLimit(150);
+  }, [diffTab, diffResult?.ruleId, debouncedDiffSearch]);
+
+  const diffComputed = useMemo(() => {
+    if (!diffResult) return null;
+    const allDuplicates: RuleDiffDuplicateItem[] = [
+      ...(diffResult.duplicateInTarget ?? []),
+      ...(diffResult.duplicateInSource ?? []),
+    ];
+    const missingItems = diffResult.onlyInSource.filter((item) => item.missingOnTarget);
+    const q = debouncedDiffSearch;
+
+    const visibleSourceList =
+      diffTab === 'onlyInSource'
+        ? q
+          ? diffResult.onlyInSource.filter((item) =>
+              [
+                item.track.title,
+                ...item.track.artists,
+                item.track.album ?? '',
+                item.note ?? '',
+                item.matchReason ?? '',
+              ]
+                .join(' ')
+                .toLowerCase()
+                .includes(q),
+            )
+          : diffResult.onlyInSource
+        : [];
+
+    const visibleTargetList =
+      diffTab === 'onlyInTarget'
+        ? q
+          ? diffResult.onlyInTarget.filter((item) =>
+              [
+                item.track.title,
+                ...item.track.artists,
+                item.track.album ?? '',
+                item.note ?? '',
+                item.matchReason ?? '',
+              ]
+                .join(' ')
+                .toLowerCase()
+                .includes(q),
+            )
+          : diffResult.onlyInTarget
+        : [];
+
+    const visibleDupList =
+      diffTab === 'duplicates'
+        ? q
+          ? allDuplicates.filter((item) =>
+              [
+                item.track.title,
+                ...item.track.artists,
+                item.track.album ?? '',
+                item.reason,
+                item.matchedCounterpart.title,
+                ...item.matchedCounterpart.artists,
+              ]
+                .join(' ')
+                .toLowerCase()
+                .includes(q),
+            )
+          : allDuplicates
+        : [];
+
+    const visibleMissingIds = visibleSourceList
+      .filter((x) => x.missingOnTarget)
+      .map((x) => x.track.trackId);
+    const visibleTargetIds = visibleTargetList.map((x) => x.track.trackId);
+    const dupKeyMap = new Map<string, RuleDiffDuplicateItem>();
+    visibleDupList.forEach((item, idx) => {
+      dupKeyMap.set(makeDiffDupKey(item, idx), item);
+    });
+
+    return {
+      allDuplicates,
+      missingItems,
+      visibleSourceList,
+      visibleTargetList,
+      visibleDupList,
+      visibleMissingIds,
+      visibleTargetIds,
+      dupKeyMap,
+    };
+  }, [diffResult, diffTab, debouncedDiffSearch]);
   const [resyncingMissingMode, setResyncingMissingMode] = useState<
     'restore_mapped' | 'reset_and_resync' | null
   >(null);
@@ -518,17 +658,19 @@ export function RulesPage({
       setCopyDestPlaylists([]);
       return;
     }
-    let active = true;
+    const controller = new AbortController();
     api
-      .getPlaylists(copyDestAccountId)
+      .getPlaylists(copyDestAccountId, { signal: controller.signal })
       .then((list) => {
-        if (active) setCopyDestPlaylists(list.filter((p) => p.editable !== false));
+        if (!controller.signal.aborted) {
+          setCopyDestPlaylists(list.filter((p) => p.editable !== false));
+        }
       })
       .catch(() => {
-        if (active) setCopyDestPlaylists([]);
+        if (!controller.signal.aborted) setCopyDestPlaylists([]);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [copyModalPayload, copyDestAccountId]);
 
@@ -573,17 +715,17 @@ export function RulesPage({
       setEditSourcePlaylists([]);
       return;
     }
-    let active = true;
+    const controller = new AbortController();
     api
-      .getPlaylists(editSourceAccountId)
+      .getPlaylists(editSourceAccountId, { signal: controller.signal })
       .then((list) => {
-        if (active) setEditSourcePlaylists(list);
+        if (!controller.signal.aborted) setEditSourcePlaylists(list);
       })
       .catch(() => {
-        if (active) setEditSourcePlaylists([]);
+        if (!controller.signal.aborted) setEditSourcePlaylists([]);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [editingRule, editSourceAccountId]);
 
@@ -592,17 +734,19 @@ export function RulesPage({
       setEditTargetPlaylists([]);
       return;
     }
-    let active = true;
+    const controller = new AbortController();
     api
-      .getPlaylists(editTargetAccountId)
+      .getPlaylists(editTargetAccountId, { signal: controller.signal })
       .then((list) => {
-        if (active) setEditTargetPlaylists(list.filter((p) => p.editable !== false || p.favoriteSongs));
+        if (!controller.signal.aborted) {
+          setEditTargetPlaylists(list.filter((p) => p.editable !== false || p.favoriteSongs));
+        }
       })
       .catch(() => {
-        if (active) setEditTargetPlaylists([]);
+        if (!controller.signal.aborted) setEditTargetPlaylists([]);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [editingRule, editTargetAccountId]);
 
@@ -611,17 +755,17 @@ export function RulesPage({
       setSourcePlaylists([]);
       return;
     }
-    let active = true;
+    const controller = new AbortController();
     api
-      .getPlaylists(sourceAccountId)
+      .getPlaylists(sourceAccountId, { signal: controller.signal })
       .then((list) => {
-        if (active) setSourcePlaylists(list);
+        if (!controller.signal.aborted) setSourcePlaylists(list);
       })
       .catch(() => {
-        if (active) setSourcePlaylists([]);
+        if (!controller.signal.aborted) setSourcePlaylists([]);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [sourceAccountId]);
 
@@ -1604,105 +1748,151 @@ export function RulesPage({
       (syncMode === 'BIDIRECTIONAL' && selectedSourceAcc?.platform === 'apple_music'));
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title={
-          <span className="inline-flex items-center gap-2.5 flex-wrap">
-            <span>{t('app.automationRules')}</span>
-            {rulesTab === 'standard' && rules.length > 0 && (
-              <Pill tone="neutral" mono>
-                {t('rules.active', { enabledCount, rulesLength: rules.length })}
-              </Pill>
-            )}
-          </span>
-        }
-        description={t('rules.supportsAppendOnlyAppend')}
-        actions={
-          rulesTab === 'standard' && rules.length > 0 ? (
-            <>
-              {rules.length > 1 && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  loading={syncingAll}
-                  onClick={onSyncAllRules}
-                >
-                  {!syncingAll && <Play className="size-3.5 text-blue-600 dark:text-blue-400" />}
-                  {syncingAll ? t('common.syncingAll') : t('rules.syncAll')}
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant={createOpen ? 'secondary' : 'primary'}
-                size="sm"
-                onClick={toggleCreateForm}
-              >
-                {createOpen ? (
-                  <>
-                    <ChevronUp className="size-3.5" />
-                    {t('rules.hideForm')}
-                  </>
-                ) : (
-                  <>
-                    <Plus className="size-3.5" />
-                    {t('rules.newSyncRule')}
-                  </>
-                )}
-              </Button>
-            </>
-          ) : undefined
-        }
-      />
+    <div className="space-y-5">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <PageTabs<RulesSubTab>
+          value={rulesTab}
+          onChange={handleRulesTabChange}
+          ariaLabel={t('app.automationRules')}
+          options={[
+            { value: 'standard', label: t('rules.tabStandard'), icon: ListMusic },
+            { value: 'ephemeral', label: t('rules.tabEphemeral'), icon: Archive },
+            { value: 'creators', label: t('rules.tabCreators'), icon: Radio },
+            {
+              value: 'history',
+              label: t('rules.tabHistory'),
+              icon: History,
+              badge: runs.filter((r) => r.status === 'RUNNING').length || undefined,
+            },
+          ]}
+        />
 
-      <PageTabs<RulesSubTab>
-        value={rulesTab}
-        onChange={handleRulesTabChange}
-        ariaLabel={t('app.automationRules')}
-        options={[
-          { value: 'standard', label: t('rules.tabStandard'), icon: ListMusic },
-          { value: 'ephemeral', label: t('rules.tabEphemeral'), icon: Archive },
-          { value: 'creators', label: t('rules.tabCreators'), icon: Radio },
-          {
-            value: 'history',
-            label: t('rules.tabHistory'),
-            icon: History,
-            badge: runs.filter((r) => r.status === 'RUNNING').length || undefined,
-          },
-        ]}
-      />
+        {rulesTab === 'standard' && rules.length > 0 && (
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {rules.length > 1 && (
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={syncingAll}
+                onClick={onSyncAllRules}
+              >
+                {!syncingAll && <Play className="size-3.5 text-[#b9481d] dark:text-[#ee8358]" />}
+                {syncingAll ? t('common.syncingAll') : t('rules.syncAll')}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant={createOpen ? 'secondary' : 'primary'}
+              size="sm"
+              onClick={toggleCreateForm}
+            >
+              {createOpen ? (
+                <>
+                  <ChevronUp className="size-3.5" />
+                  {t('rules.hideForm')}
+                </>
+              ) : (
+                <>
+                  <Plus className="size-3.5" />
+                  {t('rules.newSyncRule')}
+                </>
+              )}
+            </Button>
+          </div>
+        )}
+        {rulesTab === 'ephemeral' && (
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={accounts.length === 0 || !hasWritableAccounts}
+              onClick={() => ephemeralPanelRef.current?.openManualModal()}
+            >
+              <Link2 className="size-3.5" />
+              {t('ephemeral.manualAddBtnShort')}
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={ephemeralScanning}
+              onClick={() => ephemeralPanelRef.current?.scanNow()}
+            >
+              {!ephemeralScanning && <RefreshCw className="size-3.5" />}
+              {ephemeralScanning ? t('ephemeral.scanning') : t('ephemeral.scanBtn')}
+            </Button>
+          </div>
+        )}
+        {rulesTab === 'history' && (
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <Button
+              type="button"
+              variant={historyTerminalOpen ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={() => historyPageRef.current?.toggleTerminal()}
+            >
+              <Terminal className="size-3.5" />
+              <RulesLiveLogsLabel terminalOpen={historyTerminalOpen} />
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={historyLoading}
+              onClick={() => historyPageRef.current?.refresh()}
+            >
+              {!historyLoading && <RefreshCw className="size-3.5" />}
+              {t('history.refresh')}
+            </Button>
+          </div>
+        )}
+      </div>
 
       {rulesTab === 'ephemeral' && (
-        <EphemeralArchivePanel
-          accounts={accounts}
-          onNotify={onNotify}
-          onSyncRule={onSyncRule}
-          onRefreshParent={onRefresh}
-          busyRuleIds={busyRuleIds}
-        />
+        <Suspense fallback={<PageSuspenseFallback compact />}>
+          <EphemeralArchivePanel
+            ref={ephemeralPanelRef}
+            accounts={accounts}
+            onNotify={onNotify}
+            onSyncRule={onSyncRule}
+            onRefreshParent={onRefresh}
+            busyRuleIds={busyRuleIds}
+            hideInlineActions
+            onScanningChange={setEphemeralScanning}
+          />
+        </Suspense>
       )}
 
       {rulesTab === 'creators' && (
-        <VideoCreatorFeedPanel
-          accounts={accounts}
-          onNotify={onNotify}
-          onRefreshGlobal={onRefresh}
-        />
+        <Suspense fallback={<PageSuspenseFallback compact />}>
+          <VideoCreatorFeedPanel
+            accounts={accounts}
+            onNotify={onNotify}
+            onRefreshGlobal={onRefresh}
+          />
+        </Suspense>
       )}
 
       {rulesTab === 'history' && (
-        <HistoryPage
-          rules={rules}
-          runs={runs}
-          events={events}
-          onClearEvents={onClearEvents}
-          onRefreshRuns={onRefresh}
-          embedded
-        />
+        <Suspense fallback={<PageSuspenseFallback compact />}>
+          <HistoryPage
+            ref={historyPageRef}
+            rules={rules}
+            runs={runs}
+            onRefreshRuns={onRefresh}
+            embedded
+            hideInlineActions
+            onTerminalOpenChange={setHistoryTerminalOpen}
+            onLoadingChange={setHistoryLoading}
+          />
+        </Suspense>
       )}
 
       {rulesTab === 'standard' && (
       <>
-      {/* Create Rule Form (collapsed by default when rules already exist) */}
+      {/* Create Rule Form (only rendered when creating or when no rules exist yet) */}
+      {(createOpen || rules.length === 0) && (
       <form onSubmit={handleCreate}>
         <Card>
           <div
@@ -1880,7 +2070,7 @@ export function RulesPage({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span className="size-5 rounded-md bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 text-[11px] font-medium font-mono inline-grid place-items-center shrink-0">
+                            <span className="size-5 rounded-md bg-stone-200/80 dark:bg-zinc-800/70 text-[#b9481d] dark:text-[#f09a75] text-[11px] font-medium font-mono inline-grid place-items-center shrink-0">
                               +{idx + 1}
                             </span>
                             <span className="text-sm font-medium text-slate-900 dark:text-zinc-100 truncate">
@@ -1986,8 +2176,8 @@ export function RulesPage({
                   })}
 
                 {syncMode !== 'BIDIRECTIONAL' && extraSourceSlots.length > 0 && (
-                  <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 px-3.5 py-2.5 flex items-start gap-2 text-xs text-blue-800 dark:text-blue-200 leading-relaxed">
-                    <Layers className="size-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                  <div className="rounded-lg bg-stone-100 dark:bg-zinc-800/40 border border-stone-200 dark:border-zinc-700/60 px-3.5 py-2.5 flex items-start gap-2 text-xs text-stone-900 dark:text-[#f09a75] leading-relaxed">
+                    <Layers className="size-4 text-[#b9481d] dark:text-[#ee8358] shrink-0 mt-0.5" />
                     <span>
                       {t('rules.multiSourceAggregation1', { extraSourceSlotsLength: 1 + extraSourceSlots.length })}
                     </span>
@@ -2052,7 +2242,7 @@ export function RulesPage({
                               size="xs"
                               loading={isCreating}
                               onClick={() => handleQuickCreatePlaylist(slot)}
-                              className="text-blue-600 dark:text-blue-400"
+                              className="text-[#b9481d] dark:text-[#ee8358]"
                             >
                               {!isCreating && <FolderPlus className="size-3.5" />}
                               {t('rules.newPlaylist')}
@@ -2262,7 +2452,7 @@ export function RulesPage({
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 space-y-0.5">
                   <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-900 dark:text-zinc-100">
-                    <Moon className="size-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <Moon className="size-3.5 text-[#b9481d] dark:text-[#ee8358] shrink-0" />
                     <span>{t('rules.idleSyncTitle')}</span>
                   </div>
                   <p className="text-[11.5px] text-slate-500 dark:text-zinc-400">
@@ -2317,7 +2507,7 @@ export function RulesPage({
                             className={cn(
                               'h-[34px] px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer',
                               active
-                                ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-400'
+                                ? 'bg-stone-100 dark:bg-zinc-800/60 border-stone-400 dark:border-zinc-700 text-[#b9481d] dark:text-[#ee8358]'
                                 : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800',
                             )}
                           >
@@ -2362,12 +2552,12 @@ export function RulesPage({
                 });
               if (!hasMixedSource) return null;
               return (
-                <label className="flex items-start gap-2.5 p-3 rounded-lg bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-900/50 cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 rounded-lg bg-stone-100/60 dark:bg-zinc-800/20 border border-stone-200/80 dark:border-zinc-700/50 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={skipNonMusic}
                     onChange={(e) => setSkipNonMusic(e.target.checked)}
-                    className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                    className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                   />
                   <div className="space-y-0.5">
                     <div className="text-xs font-medium text-slate-900 dark:text-zinc-100">
@@ -2398,8 +2588,9 @@ export function RulesPage({
           )}
         </Card>
       </form>
+      )}
 
-      {/* Configured Rules List */}
+      {/* Configured Rules Studio Deck */}
       {rules.length === 0 ? (
         <EmptyState
           illustration={<SyncRulesEmblem />}
@@ -2407,383 +2598,43 @@ export function RulesPage({
           description={t('rules.connectYourSourceAnd')}
         />
       ) : (
-        <Card>
-          <CardHeader
-            title={t('rules.configuredRules')}
-            description={t('rules.editModesAndPolicies')}
-            action={
-              <Pill tone="neutral" mono>
-                {t('rules.rules', { rulesLength: rules.length })}
-              </Pill>
-            }
-          />
-
-          <div className="divide-y divide-slate-200 dark:divide-zinc-800">
-            {orderedRules.map((rule, ruleIdx) => {
-              const isDryRunning = dryRunLoadingId === rule.id;
-              const isDiffLoading = diffLoadingId === rule.id;
-              const isRetryingNotFound = retryingNotFoundRuleId === rule.id;
-              const isSyncing = busyRuleIds.has(rule.id) || Boolean(rule.isRunning);
-              const isMultiSource = (rule.sources?.length ?? 1) > 1;
-              const uniqueSourcePlatforms = isMultiSource
-                ? [...new Set(rule.sources!.map((s) => s.platform))]
-                : [rule.sourcePlatform];
-              const hasCounts =
-                rule.sourceTrackCount != null && rule.targetTrackCount != null;
-              const countGap = hasCounts
-                ? rule.sourceTrackCount! - rule.targetTrackCount!
-                : null;
-              const isDragging = draggingRuleId === rule.id;
-              const isDragOver = dragOverRuleId === rule.id && draggingRuleId !== rule.id;
-
-              return (
-                <div
-                  key={rule.id}
-                  draggable={orderedRules.length > 1 && !reorderingRules}
-                  onDragStart={(e) => {
-                    setDraggingRuleId(rule.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData('text/plain', rule.id);
-                  }}
-                  onDragOver={(e) => {
-                    if (!draggingRuleId || draggingRuleId === rule.id) return;
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
-                    if (dragOverRuleId !== rule.id) setDragOverRuleId(rule.id);
-                  }}
-                  onDragLeave={() => {
-                    if (dragOverRuleId === rule.id) setDragOverRuleId(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    handleRuleDrop(rule.id);
-                  }}
-                  onDragEnd={() => {
-                    setDraggingRuleId(null);
-                    setDragOverRuleId(null);
-                  }}
-                  className={cn(
-                    'px-4 py-4 sm:px-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors',
-                    isDragging && 'opacity-50',
-                    isDragOver && 'border-t-2 border-t-blue-500 bg-blue-50/40 dark:bg-blue-950/20',
-                  )}
-                >
-                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    {orderedRules.length > 1 && (
-                      <div className="flex flex-col items-center gap-0.5 pt-0.5 shrink-0 select-none">
-                        <button
-                          type="button"
-                          disabled={ruleIdx === 0 || reorderingRules}
-                          onClick={() => moveRuleByOffset(ruleIdx, -1)}
-                          title={t('rules.moveUp')}
-                          aria-label={t('rules.moveUp')}
-                          className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 hover:bg-slate-200/70 dark:hover:bg-zinc-700/70 disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
-                        >
-                          <ChevronUp className="size-3.5" />
-                        </button>
-                        <span
-                          title={t('rules.dragToReorder')}
-                          className="p-0.5 text-slate-300 dark:text-zinc-600 cursor-grab active:cursor-grabbing"
-                        >
-                          <GripVertical className="size-3.5" />
-                        </span>
-                        <button
-                          type="button"
-                          disabled={ruleIdx === orderedRules.length - 1 || reorderingRules}
-                          onClick={() => moveRuleByOffset(ruleIdx, 1)}
-                          title={t('rules.moveDown')}
-                          aria-label={t('rules.moveDown')}
-                          className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 hover:bg-slate-200/70 dark:hover:bg-zinc-700/70 disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
-                        >
-                          <ChevronDown className="size-3.5" />
-                        </button>
-                      </div>
-                    )}
-                    <div className="min-w-0 space-y-1.5 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-medium text-slate-900 dark:text-zinc-100 truncate">
-                        {rule.name}
-                      </span>
-                      {isMultiSource ? (
-                        <>
-                          <span className="inline-flex items-center gap-1 flex-wrap">
-                            {uniqueSourcePlatforms.map((platform) => (
-                              <PlatformBadge key={platform} platform={platform} />
-                            ))}
-                          </span>
-                          <Pill tone="info" mono>
-                            {t('rules.multiSource1', { sourcesLength: rule.sources!.length })}
-                          </Pill>
-                        </>
-                      ) : (
-                        <PlatformBadge platform={rule.sourcePlatform} />
-                      )}
-                      <span className="inline-flex items-center gap-1.5 shrink-0">
-                        {rule.syncMode === 'BIDIRECTIONAL' ? (
-                          <ArrowLeftRight
-                            className="size-3.5 text-blue-600 dark:text-blue-400 shrink-0"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <ArrowRight
-                            className="size-3.5 text-slate-400 dark:text-zinc-500 shrink-0"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <PlatformBadge platform={rule.targetPlatform} />
-                      </span>
-                      <SyncModeBadge mode={rule.syncMode} />
-                      {(() => {
-                        const resolved = resolveRuleVersionPreferences(rule);
-                        const hasCustomPriorities =
-                          Array.isArray(rule.versionPriorities) && rule.versionPriorities.length > 0;
-                        const label = hasCustomPriorities
-                          ? `${resolved.followSourceFirst ? `${t('rules.versionPriority.badgeFollow')} · ` : ''}${resolved.priorities
-                              .slice(0, 3)
-                              .map((p) => t(`rules.versionPriority.short.${p}` as TranslationKey))
-                              .join(' > ')}${resolved.priorities.length > 3 ? '…' : ''}${
-                              resolved.strictOnly ? ` (${t('rules.versionPriority.badgeStrict')})` : ''
-                            }`
-                          : getVersionPolicyLabel(rule.versionPolicy, isEn);
-                        return <Pill tone="info">{label}</Pill>;
-                      })()}
-                      {isVideoPlatform(rule.targetPlatform) && rule.videoOptions && (() => {
-                        const priorities = resolveVideoContentPriorities(rule.videoOptions);
-                        const modeLabel =
-                          priorities.length > 0
-                            ? priorities
-                                .map((p) => t(`rules.videoOptions.modeBadge.${p}` as TranslationKey))
-                                .join(' > ')
-                            : t('rules.videoOptions.modeBadge.ANY');
-                        return (
-                          <Pill tone="neutral">
-                            {modeLabel}
-                            {(rule.videoOptions.minQuality ?? 'HD_720P') !== 'ANY'
-                              ? ` · ${t(`rules.videoOptions.qualityBadge.${rule.videoOptions.minQuality ?? 'HD_720P'}` as TranslationKey)}`
-                              : ''}
-                            {(rule.videoOptions.preferredCreators?.length ?? 0) > 0
-                              ? ` · ${t('rules.videoOptions.creatorCount', { count: rule.videoOptions.preferredCreators!.length })}`
-                              : ''}
-                            {(rule.videoOptions.blockedCreators?.length ?? 0) > 0
-                              ? ` · ${t('rules.videoOptions.blockedCount', { count: rule.videoOptions.blockedCreators!.length })}`
-                              : ''}
-                          </Pill>
-                        );
-                      })()}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-zinc-400">
-                      {isMultiSource ? (
-                        <span
-                          className="min-w-0 truncate max-w-2xl"
-                          title={rule.sources!
-                            .map((s) => s.playlistName || s.playlistId)
-                            .join(' + ')}
-                        >
-                          {t('rules.sources', { sourcesLength: rule.sources!.length })}
-                          <span className="font-mono text-slate-700 dark:text-zinc-200">
-                            {rule.sources!
-                              .map((s) => s.playlistName || s.playlistId)
-                              .join(' + ')}
-                          </span>
-                          {rule.sourceTrackCount != null && (
-                            <span className="ml-1 font-mono text-slate-900 dark:text-zinc-100 font-medium">
-                              {t('rules.merged', { ruleSourceTrackCount: rule.sourceTrackCount })}
-                            </span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="min-w-0 truncate">
-                          {t('rules.source')}
-                          <span className="font-mono text-slate-700 dark:text-zinc-200">
-                            {rule.sourcePlaylistName || rule.sourcePlaylistId}
-                          </span>
-                          {rule.sourceTrackCount != null && (
-                            <span className="ml-1 font-mono text-slate-900 dark:text-zinc-100 font-medium">
-                              {t('rules.tracks3', { ruleSourceTrackCount: rule.sourceTrackCount })}
-                            </span>
-                          )}
-                        </span>
-                      )}
-                      <span className="min-w-0 truncate">
-                        {t('rules.target')}
-                        <span className="font-mono text-slate-700 dark:text-zinc-200">
-                          {rule.targetPlaylistName || rule.targetPlaylistId}
-                        </span>
-                        {rule.targetTrackCount != null && (
-                          <span className="ml-1 font-mono text-slate-900 dark:text-zinc-100 font-medium">
-                            {t('rules.tracks4', { ruleTargetTrackCount: rule.targetTrackCount })}
-                          </span>
-                        )}
-                      </span>
-                      {hasCounts && (
-                        <Pill tone={countGap === 0 ? 'success' : 'warning'} mono>
-                          {countGap === 0
-                            ? t('rules.inSync')
-                            : countGap! > 0
-                              ? t('rules.source2', { countGap })
-                              : t('rules.target2', { absCountGap: Math.abs(countGap!) })}
-                        </Pill>
-                      )}
-                      <span className="font-mono whitespace-nowrap">
-                        {t('rules.everyM', { rulePollIntervalMinutes: rule.pollIntervalMinutes })}
-                      </span>
-                      {rule.idleSyncOnly && (
-                        <Pill tone="info" mono>
-                          <Moon className="size-3" />
-                          {t('rules.idleWindowBadge', {
-                            start: rule.idleStartTime || '00:00',
-                            end: rule.idleEndTime || '07:00',
-                          })}
-                        </Pill>
-                      )}
-                      {rule.skipInstrumental && (
-                        <Pill tone="neutral">{t('rules.skipInstrumental')}</Pill>
-                      )}
-                      {rule.skipRemix && (
-                        <Pill tone="neutral">{t('rules.skipRemix')}</Pill>
-                      )}
-                      {rule.skipNonMusic && (
-                        <Pill tone="info">{t('rules.skipNonMusic')}</Pill>
-                      )}
-                      {rule.excludeKeywords?.trim() && (
-                        <Pill tone="neutral">{t('rules.keywordFilter')}</Pill>
-                      )}
-                      {(rule.syncMode === 'MIRROR' || rule.syncMode === 'BIDIRECTIONAL') &&
-                        rule.deleteCircuitRatio != null &&
-                        rule.deleteCircuitRatio !== 30 && (
-                          <Pill tone="neutral" mono>
-                            {t('rules.breaker', { ruleDeleteCircuitRatio: rule.deleteCircuitRatio })}
-                          </Pill>
-                        )}
-                    </div>
-                    {rule.notes?.trim() && (
-                      <div className="text-xs text-slate-400 dark:text-zinc-500 truncate max-w-2xl">
-                        {t('rules.notes')}
-                        {rule.notes}
-                      </div>
-                    )}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap shrink-0">
-                    <div
-                      className="inline-flex items-center pr-2 mr-0.5 border-r border-slate-200/80 dark:border-zinc-800"
-                      title={
-                        rule.enabled
-                          ? t('rules.clickToPauseScheduled')
-                          : t('rules.clickToEnableScheduled')
-                      }
-                    >
-                      <Switch
-                        size="sm"
-                        checked={rule.enabled}
-                        onChange={() => void handleToggle(rule)}
-                        aria-label={
-                          rule.enabled
-                            ? t('rules.clickToPauseScheduled')
-                            : t('rules.clickToEnableScheduled')
-                        }
-                      />
-                    </div>
-
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      loading={isDiffLoading}
-                      onClick={() => handleOpenDiff(rule.id)}
-                    >
-                      {!isDiffLoading && <GitCompareArrows className="size-3.5" />}
-                      {isDiffLoading ? t('rules.loading') : t('rules.diff')}
-                    </Button>
-
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      loading={isDryRunning}
-                      onClick={() => handleDryRun(rule.id)}
-                    >
-                      {!isDryRunning && <Eye className="size-3.5" />}
-                      {isDryRunning ? t('rules.previewing') : t('rules.dryRun')}
-                    </Button>
-
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      loading={isRetryingNotFound}
-                      disabled={isSyncing || isRetryingNotFound}
-                      onClick={() => handleRetryRuleNotFound(rule)}
-                      title={
-                        isLocalMediaPlatform(rule.targetPlatform)
-                          ? t('rules.triggerLocalLibraryScan')
-                          : t('rules.bypassRetryCooldownAnd')
-                      }
-                    >
-                      {!isRetryingNotFound && (
-                        <RotateCcw className="size-3.5 text-sky-600 dark:text-sky-400" />
-                      )}
-                      {isRetryingNotFound ? t('rules.retrying') : t('rules.backfill')}
-                    </Button>
-
-                    {isSyncing ? (
-                      <Button
-                        variant="danger-soft"
-                        size="sm"
-                        onClick={() => onCancelSyncRule(rule.id)}
-                      >
-                        <Square className="size-3 fill-current" />
-                        {t('rules.stopSync')}
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => onSyncRule(rule.id)}
-                      >
-                        <Play className="size-3.5 text-blue-600 dark:text-blue-400" />
-                        {t('common.syncNow')}
-                      </Button>
-                    )}
-
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      iconOnly
-                      onClick={() => handleCloneRule(rule)}
-                      aria-label={t('rules.duplicateRule', { ruleName: rule.name })}
-                      title={t('rules.duplicateAsNewRule')}
-                    >
-                      <Copy className="size-3.5" />
-                    </Button>
-
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      iconOnly
-                      onClick={() => openEditModal(rule)}
-                      aria-label={t('rules.editRule', { ruleName: rule.name })}
-                      title={t('rules.editRule2')}
-                    >
-                      <Pencil className="size-3.5" />
-                    </Button>
-
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      iconOnly
-                      onClick={() => handleDelete(rule)}
-                      aria-label={t('rules.deleteRule', { ruleName: rule.name })}
-                      title={t('rules.deleteRule2')}
-                      className="text-slate-400 dark:text-zinc-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50"
-                    >
-                      <Trash2 className="size-4" />
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </Card>
+        <ReelToReelRulesDeck
+          orderedRules={orderedRules}
+          runs={runs}
+          busyRuleIds={busyRuleIds}
+          dryRunLoadingId={dryRunLoadingId}
+          diffLoadingId={diffLoadingId}
+          retryingNotFoundRuleId={retryingNotFoundRuleId}
+          draggingRuleId={draggingRuleId}
+          dragOverRuleId={dragOverRuleId}
+          reorderingRules={reorderingRules}
+          isEn={isEn}
+          locale={locale}
+          syncModeLabels={syncModeLabels}
+          t={t}
+          onDragStartRule={setDraggingRuleId}
+          onDragOverRule={(id) => {
+            if (dragOverRuleId !== id) setDragOverRuleId(id);
+          }}
+          onDragLeaveRule={(id) => {
+            if (dragOverRuleId === id) setDragOverRuleId(null);
+          }}
+          onDropRule={handleRuleDrop}
+          onDragEndRule={() => {
+            setDraggingRuleId(null);
+            setDragOverRuleId(null);
+          }}
+          onMoveRuleByOffset={moveRuleByOffset}
+          onToggleRule={(rule) => void handleToggle(rule)}
+          onOpenDiff={(id) => void handleOpenDiff(id)}
+          onDryRun={(id) => void handleDryRun(id)}
+          onRetryNotFound={(rule) => void handleRetryRuleNotFound(rule)}
+          onSyncRule={onSyncRule}
+          onCancelSyncRule={onCancelSyncRule}
+          onCloneRule={handleCloneRule}
+          onEditRule={openEditModal}
+          onDeleteRule={(rule) => void handleDelete(rule)}
+        />
       )}
 
       {/* Edit Rule Modal */}
@@ -2900,7 +2751,7 @@ export function RulesPage({
                       </Pill>
                     )}
                     {editSyncMode === 'BIDIRECTIONAL' ? (
-                      <ArrowLeftRight className="size-3.5 text-blue-600 dark:text-blue-400" />
+                      <ArrowLeftRight className="size-3.5 text-[#b9481d] dark:text-[#ee8358]" />
                     ) : (
                       <ArrowRight className="size-3.5 text-slate-400 dark:text-zinc-500" />
                     )}
@@ -2934,32 +2785,27 @@ export function RulesPage({
                     </div>
 
                     <FormField label={t('rules.scheduledPolling')} htmlFor="edit-rule-enabled">
-                      <button
-                        id="edit-rule-enabled"
-                        type="button"
-                        role="switch"
-                        aria-checked={editEnabled}
-                        onClick={() => setEditEnabled((v) => !v)}
-                        className={cn(
-                          'w-full h-9 px-3 rounded-lg border text-xs font-medium flex items-center justify-between transition-colors',
-                          editEnabled
-                            ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-400'
-                            : 'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400',
-                        )}
-                      >
-                        <span className="flex items-center gap-2">
-                          <span
-                            className={cn(
-                              'size-2 rounded-full',
-                              editEnabled ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-zinc-500',
-                            )}
-                          />
+                      <div className="w-full h-9 px-3 rounded-lg border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs font-medium flex items-center justify-between gap-2">
+                        <span
+                          className={cn(
+                            'truncate',
+                            editEnabled
+                              ? 'text-stone-900 dark:text-zinc-100'
+                              : 'text-stone-500 dark:text-zinc-400',
+                          )}
+                        >
                           {editEnabled
                             ? t('rules.scheduledSyncEnabled')
                             : t('rules.scheduledSyncPaused')}
                         </span>
-                        <span className="text-[11px] opacity-75">{t('rules.toggle')}</span>
-                      </button>
+                        <Switch
+                          id="edit-rule-enabled"
+                          size="sm"
+                          checked={editEnabled}
+                          onChange={setEditEnabled}
+                          ariaLabel={t('rules.scheduledPolling')}
+                        />
+                      </div>
                     </FormField>
                   </div>
 
@@ -3039,7 +2885,7 @@ export function RulesPage({
                           className={cn(
                             'h-8 px-2.5 rounded-md text-xs font-medium border transition-colors',
                             editPollInterval === preset.value
-                              ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-400'
+                              ? 'bg-stone-100 dark:bg-zinc-800/60 border-stone-400 dark:border-zinc-700 text-[#b9481d] dark:text-[#ee8358]'
                               : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800',
                           )}
                         >
@@ -3053,7 +2899,7 @@ export function RulesPage({
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0 space-y-0.5">
                         <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-900 dark:text-zinc-100">
-                          <Moon className="size-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <Moon className="size-3.5 text-[#b9481d] dark:text-[#ee8358] shrink-0" />
                           <span>{t('rules.idleSyncTitle')}</span>
                         </div>
                         <p className="text-[11.5px] text-slate-500 dark:text-zinc-400">
@@ -3109,7 +2955,7 @@ export function RulesPage({
                                   className={cn(
                                     'h-[34px] px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer',
                                     active
-                                      ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-400'
+                                      ? 'bg-stone-100 dark:bg-zinc-800/60 border-stone-400 dark:border-zinc-700 text-[#b9481d] dark:text-[#ee8358]'
                                       : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800',
                                   )}
                                 >
@@ -3389,8 +3235,8 @@ export function RulesPage({
                         })}
 
                       {editSyncMode !== 'BIDIRECTIONAL' && editExtraSourceSlots.length > 0 && (
-                        <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 px-3.5 py-2.5 flex items-start gap-2 text-xs text-blue-800 dark:text-blue-200 leading-relaxed">
-                          <Layers className="size-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                        <div className="rounded-lg bg-stone-100 dark:bg-zinc-800/40 border border-stone-200 dark:border-zinc-700/60 px-3.5 py-2.5 flex items-start gap-2 text-xs text-stone-900 dark:text-[#f09a75] leading-relaxed">
+                          <Layers className="size-4 text-[#b9481d] dark:text-[#ee8358] shrink-0 mt-0.5" />
                           <span>
                             {t('rules.multiSourceAggregation12', { editExtraSourceSlotsLength: 1 + editExtraSourceSlots.length })}
                           </span>
@@ -3432,7 +3278,7 @@ export function RulesPage({
                             size="xs"
                             loading={editCreatingTargetPlaylist}
                             onClick={handleCreateEditTargetPlaylist}
-                            className="text-blue-600 dark:text-blue-400"
+                            className="text-[#b9481d] dark:text-[#ee8358]"
                           >
                             {!editCreatingTargetPlaylist && <FolderPlus className="size-3.5" />}
                             {t('rules.newPlaylist')}
@@ -3525,19 +3371,19 @@ export function RulesPage({
                   </div>
 
                   {editEndpointsChanged && (
-                    <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 p-3.5 space-y-2">
-                      <div className="text-xs font-medium text-blue-900 dark:text-blue-200">
+                    <div className="rounded-lg bg-stone-100 dark:bg-zinc-800/40 border border-stone-200 dark:border-zinc-700/60 p-3.5 space-y-2">
+                      <div className="text-xs font-medium text-stone-900 dark:text-[#f09a75]">
                         {t('rules.sourceOrTargetPlaylist')}
                       </div>
-                      <p className="text-xs text-blue-800/90 dark:text-blue-300/90 leading-relaxed">
+                      <p className="text-xs text-stone-900/90 dark:text-[#f09a75]/90 leading-relaxed">
                         {t('rules.oldPlaylistSnapshotsWill')}
                       </p>
-                      <label className="flex items-center gap-2 text-xs text-blue-900 dark:text-blue-200 cursor-pointer pt-0.5">
+                      <label className="flex items-center gap-2 text-xs text-stone-900 dark:text-[#f09a75] cursor-pointer pt-0.5">
                         <input
                           type="checkbox"
                           checked={editResetMappingsOnEndpointChange}
                           onChange={(e) => setEditResetMappingsOnEndpointChange(e.target.checked)}
-                          className="rounded border-blue-300 text-blue-600 focus:ring-blue-500"
+                          className="rounded border-stone-400 text-[#b9481d] focus:ring-[#d85a2b]/30"
                         />
                         <span>
                           {t('rules.alsoClearOldTrack')}
@@ -3568,7 +3414,7 @@ export function RulesPage({
                           type="checkbox"
                           checked={editSkipInstrumental}
                           onChange={(e) => setEditSkipInstrumental(e.target.checked)}
-                          className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                          className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                         />
                         <div className="space-y-0.5">
                           <div className="text-xs font-medium text-slate-900 dark:text-zinc-100">
@@ -3585,7 +3431,7 @@ export function RulesPage({
                           type="checkbox"
                           checked={editSkipRemix}
                           onChange={(e) => setEditSkipRemix(e.target.checked)}
-                          className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                          className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                         />
                         <div className="space-y-0.5">
                           <div className="text-xs font-medium text-slate-900 dark:text-zinc-100">
@@ -3602,7 +3448,7 @@ export function RulesPage({
                           type="checkbox"
                           checked={editSkipNonMusic}
                           onChange={(e) => setEditSkipNonMusic(e.target.checked)}
-                          className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                          className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                         />
                         <div className="space-y-0.5">
                           <div className="text-xs font-medium text-slate-900 dark:text-zinc-100">
@@ -3661,7 +3507,7 @@ export function RulesPage({
                                 className={cn(
                                   'h-7 px-2 rounded text-[11px] font-mono border transition-colors',
                                   editDeleteCircuitRatio === pct
-                                    ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-400'
+                                    ? 'bg-stone-100 dark:bg-zinc-800/60 border-stone-400 dark:border-zinc-700 text-[#b9481d] dark:text-[#ee8358]'
                                     : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800',
                                 )}
                               >
@@ -3700,7 +3546,7 @@ export function RulesPage({
                                 className={cn(
                                   'h-7 px-2 rounded text-[11px] font-mono border transition-colors',
                                   editNotFoundRetryDays === days
-                                    ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-400'
+                                    ? 'bg-stone-100 dark:bg-zinc-800/60 border-stone-400 dark:border-zinc-700 text-[#b9481d] dark:text-[#ee8358]'
                                     : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800',
                                 )}
                               >
@@ -3810,86 +3656,35 @@ export function RulesPage({
           )
         }
       >
-        {diffResult && (() => {
-          const allDuplicates: RuleDiffDuplicateItem[] = [
-            ...(diffResult.duplicateInTarget ?? []),
-            ...(diffResult.duplicateInSource ?? []),
-          ];
-          const missingItems = diffResult.onlyInSource.filter((item) => item.missingOnTarget);
-          const q = diffSearch.trim().toLowerCase();
+        {diffResult && diffComputed && (() => {
+          const {
+            allDuplicates,
+            missingItems,
+            visibleSourceList,
+            visibleTargetList,
+            visibleDupList,
+            visibleMissingIds,
+            visibleTargetIds,
+            dupKeyMap,
+          } = diffComputed;
+          const makeDupKey = makeDiffDupKey;
 
-          const visibleSourceList = q
-            ? diffResult.onlyInSource.filter((item) =>
-                [
-                  item.track.title,
-                  ...item.track.artists,
-                  item.track.album ?? '',
-                  item.note ?? '',
-                  item.matchReason ?? '',
-                ]
-                  .join(' ')
-                  .toLowerCase()
-                  .includes(q),
-              )
-            : diffResult.onlyInSource;
-
-          const visibleTargetList = q
-            ? diffResult.onlyInTarget.filter((item) =>
-                [
-                  item.track.title,
-                  ...item.track.artists,
-                  item.track.album ?? '',
-                  item.note ?? '',
-                  item.matchReason ?? '',
-                ]
-                  .join(' ')
-                  .toLowerCase()
-                  .includes(q),
-              )
-            : diffResult.onlyInTarget;
-
-          const visibleDupList = q
-            ? allDuplicates.filter((item) =>
-                [
-                  item.track.title,
-                  ...item.track.artists,
-                  item.track.album ?? '',
-                  item.reason,
-                  item.matchedCounterpart.title,
-                  ...item.matchedCounterpart.artists,
-                ]
-                  .join(' ')
-                  .toLowerCase()
-                  .includes(q),
-              )
-            : allDuplicates;
-
-          const visibleMissingIds = visibleSourceList
-            .filter((x) => x.missingOnTarget)
-            .map((x) => x.track.trackId);
           const allVisibleMissingSelected =
             visibleMissingIds.length > 0 &&
-            visibleMissingIds.every((id) => selectedSourceIds.includes(id));
+            visibleMissingIds.every((id) => selectedSourceSet.has(id));
 
-          const visibleTargetIds = visibleTargetList.map((x) => x.track.trackId);
           const allVisibleTargetSelected =
             visibleTargetIds.length > 0 &&
-            visibleTargetIds.every((id) => selectedTargetIds.includes(id));
+            visibleTargetIds.every((id) => selectedTargetSet.has(id));
           const selectedTargetTracks = diffResult.onlyInTarget
-            .filter((x) => selectedTargetIds.includes(x.track.trackId))
+            .filter((x) => selectedTargetSet.has(x.track.trackId))
             .map((x) => x.track);
           const diffSourceAccount = accounts.find((a) => a.id === diffResult.sourceAccountId);
           const isDiffSourceReadOnly = isPublicOnlyAccount(diffSourceAccount);
 
-          const makeDupKey = (item: RuleDiffDuplicateItem, idx: number) =>
-            `${item.side}:${item.track.trackId}:${idx}`;
-          const dupKeyMap = new Map<string, RuleDiffDuplicateItem>();
-          visibleDupList.forEach((item, idx) => {
-            dupKeyMap.set(makeDupKey(item, idx), item);
-          });
           const allVisibleDupsSelected =
             visibleDupList.length > 0 &&
-            visibleDupList.every((item, idx) => selectedDupKeys.includes(makeDupKey(item, idx)));
+            visibleDupList.every((item, idx) => selectedDupSet.has(makeDupKey(item, idx)));
 
           const selectedDupItems = selectedDupKeys
             .map((k) => dupKeyMap.get(k))
@@ -3906,7 +3701,7 @@ export function RulesPage({
           return (
             <div className="space-y-4">
               {isRefreshingDiff && (
-                <div className="rounded-lg border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/80 dark:bg-blue-950/30 px-3.5 py-2.5 flex items-center gap-2 text-xs text-blue-700 dark:text-blue-300">
+                <div className="rounded-lg border border-stone-200/80 dark:border-zinc-700/60 bg-stone-100/80 dark:bg-zinc-800/30 px-3.5 py-2.5 flex items-center gap-2 text-xs text-[#b9481d] dark:text-[#f09a75]">
                   <RefreshCw className="size-3.5 animate-spin shrink-0" />
                   <span>
                     {t('rules.fetchingBothPlaylistsAnd')}
@@ -3916,7 +3711,7 @@ export function RulesPage({
 
               {/* Multi-source merged header */}
               {isMultiSourceDiff && diffResult.sources && (
-                <div className="rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/60 px-3.5 py-2.5 space-y-2">
+                <div className="rounded-lg bg-stone-100/70 dark:bg-zinc-800/30 border border-stone-200/80 dark:border-zinc-700/60 px-3.5 py-2.5 space-y-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <Pill tone="info" mono>
                       {t('rules.sourcesMerged', { sourcesLength: diffResult.sources.length })}
@@ -3938,7 +3733,7 @@ export function RulesPage({
                           {src.playlistName || src.playlistId}
                         </span>
                         {i === 0 && (
-                          <span className="text-[10px] text-blue-600 dark:text-blue-400 font-medium">
+                          <span className="text-[10px] text-[#b9481d] dark:text-[#ee8358] font-medium">
                             {t('rules.primary')}
                           </span>
                         )}
@@ -4048,12 +3843,12 @@ export function RulesPage({
                     <StatusDot
                       tone="neutral"
                       label={
-                        <span className="text-xs text-slate-500 dark:text-zinc-400 group-hover:text-blue-600 dark:group-hover:text-blue-400">
+                        <span className="text-xs text-slate-500 dark:text-zinc-400 group-hover:text-[#b9481d] dark:group-hover:text-[#ee8358]">
                           {t('rules.duplicatesAlternates')}
                         </span>
                       }
                     />
-                    <div className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-zinc-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 tabular-nums">
+                    <div className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-zinc-100 group-hover:text-[#b9481d] dark:group-hover:text-[#ee8358] tabular-nums">
                       {allDuplicates.length}
                     </div>
                   </button>
@@ -4095,8 +3890,8 @@ export function RulesPage({
 
               {/* Action Bar for Tab 1: Missing-on-target batch resync */}
               {diffTab === 'onlyInSource' && missingItems.length > 0 && (
-                <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="text-xs text-blue-900 dark:text-blue-200 leading-relaxed">
+                <div className="rounded-lg bg-stone-100 dark:bg-zinc-800/40 border border-stone-200 dark:border-zinc-700/60 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-stone-900 dark:text-[#f09a75] leading-relaxed">
                     {t('rules.diffMissingBannerPrefix')}{' '}
                     <span className="font-mono font-semibold">{missingItems.length}</span>{' '}
                     {t('rules.diffMissingBannerSuffix')}
@@ -4134,8 +3929,8 @@ export function RulesPage({
 
               {/* Action Bar for Tab 2: Only-in-target batch copy to source / other playlist */}
               {diffTab === 'onlyInTarget' && diffResult.onlyInTarget.length > 0 && (
-                <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="text-xs text-blue-900 dark:text-blue-200 leading-relaxed">
+                <div className="rounded-lg bg-stone-100 dark:bg-zinc-800/40 border border-stone-200 dark:border-zinc-700/60 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-stone-900 dark:text-[#f09a75] leading-relaxed">
                     {isDiffSourceReadOnly ? (
                       <>
                         {t('rules.diffSourceReadOnlyDesc', {
@@ -4424,7 +4219,7 @@ export function RulesPage({
                                   }
                                 }}
                                 aria-label={t('rules.selectAllMissingTarget')}
-                                className="rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                                className="rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                               />
                             )}
                           </th>
@@ -4455,8 +4250,8 @@ export function RulesPage({
                             </td>
                           </tr>
                         ) : (
-                          visibleSourceList.map((item, idx) => {
-                            const checked = selectedSourceIds.includes(item.track.trackId);
+                          visibleSourceList.slice(0, diffRenderLimit).map((item, idx) => {
+                            const checked = selectedSourceSet.has(item.track.trackId);
                             return (
                               <tr
                                 key={`${item.track.trackId}-${idx}`}
@@ -4476,7 +4271,7 @@ export function RulesPage({
                                         );
                                       }}
                                       aria-label={t('common.select', { trackTitle: item.track.title })}
-                                      className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                                      className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                                     />
                                   )}
                                 </td>
@@ -4515,7 +4310,7 @@ export function RulesPage({
                                           ])
                                         }
                                       >
-                                        <Play className="size-3 text-blue-600 dark:text-blue-400" />
+                                        <Play className="size-3 text-[#b9481d] dark:text-[#ee8358]" />
                                         {t('rules.restore')}
                                       </Button>
                                     )}
@@ -4527,6 +4322,19 @@ export function RulesPage({
                               </tr>
                             );
                           })
+                        )}
+                        {visibleSourceList.length > diffRenderLimit && (
+                          <tr>
+                            <td colSpan={5} className="px-4 py-3 text-center">
+                              <Button
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => setDiffRenderLimit((n) => n + 200)}
+                              >
+                                {t('smartPlaylists.viewAllTracks', { count: visibleSourceList.length })}
+                              </Button>
+                            </td>
+                          </tr>
                         )}
                       </tbody>
                     </table>
@@ -4553,7 +4361,7 @@ export function RulesPage({
                                   }
                                 }}
                                 aria-label={t('rules.selectAllTargetOnly')}
-                                className="rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                                className="rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                               />
                             )}
                           </th>
@@ -4584,9 +4392,9 @@ export function RulesPage({
                             </td>
                           </tr>
                         ) : (
-                          visibleTargetList.map((item, idx) => {
+                          visibleTargetList.slice(0, diffRenderLimit).map((item, idx) => {
                             const rowKey = `onlyT-${item.track.trackId}-${idx}`;
-                            const checked = selectedTargetIds.includes(item.track.trackId);
+                            const checked = selectedTargetSet.has(item.track.trackId);
                             return (
                               <tr
                                 key={rowKey}
@@ -4605,7 +4413,7 @@ export function RulesPage({
                                       );
                                     }}
                                     aria-label={t('common.select', { trackTitle: item.track.title })}
-                                    className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                                    className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                                   />
                                 </td>
                                 <td className="px-3 py-3 min-w-[200px]">
@@ -4643,7 +4451,7 @@ export function RulesPage({
                                         title={t('rules.copyTo', { diffSourceLabel, diffResultSourcePlaylistName: diffResult.sourcePlaylistName })}
                                       >
                                         {copyingToSourceKey !== rowKey && (
-                                          <ArrowLeftRight className="size-3 text-blue-600 dark:text-blue-400" />
+                                          <ArrowLeftRight className="size-3 text-[#b9481d] dark:text-[#ee8358]" />
                                         )}
                                         {isMultiSourceDiff
                                           ? t('rules.toPrimary')
@@ -4683,6 +4491,19 @@ export function RulesPage({
                             );
                           })
                         )}
+                        {visibleTargetList.length > diffRenderLimit && (
+                          <tr>
+                            <td colSpan={5} className="px-4 py-3 text-center">
+                              <Button
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => setDiffRenderLimit((n) => n + 200)}
+                              >
+                                {t('smartPlaylists.viewAllTracks', { count: visibleTargetList.length })}
+                              </Button>
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                   )}
@@ -4711,7 +4532,7 @@ export function RulesPage({
                                   }
                                 }}
                                 aria-label={t('rules.selectAllVisibleDuplicates')}
-                                className="rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                                className="rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                               />
                             )}
                           </th>
@@ -4739,9 +4560,9 @@ export function RulesPage({
                             </td>
                           </tr>
                         ) : (
-                          visibleDupList.map((item, idx) => {
+                          visibleDupList.slice(0, diffRenderLimit).map((item, idx) => {
                             const key = makeDupKey(item, idx);
-                            const checked = selectedDupKeys.includes(key);
+                            const checked = selectedDupSet.has(key);
                             return (
                               <tr
                                 key={key}
@@ -4759,7 +4580,7 @@ export function RulesPage({
                                       );
                                     }}
                                     aria-label={t('rules.selectDuplicate', { trackTitle: item.track.title })}
-                                    className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                                    className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                                   />
                                 </td>
                                 <td className="px-3 py-3 min-w-[210px]">
@@ -4826,7 +4647,7 @@ export function RulesPage({
                                       }
                                     >
                                       {removingDiffKey !== key && (
-                                        <RotateCcw className="size-3 text-blue-600 dark:text-blue-400" />
+                                        <RotateCcw className="size-3 text-[#b9481d] dark:text-[#ee8358]" />
                                       )}
                                       {item.sameTrackIdDuplicate
                                         ? t('rules.dedupKeep1')
@@ -4945,7 +4766,7 @@ export function RulesPage({
                         size="xs"
                         loading={copyCreatingPlaylist}
                         onClick={handleCreateCopyDestPlaylist}
-                        className="text-blue-600 dark:text-blue-400"
+                        className="text-[#b9481d] dark:text-[#ee8358]"
                       >
                         {!copyCreatingPlaylist && <FolderPlus className="size-3.5" />}
                         {t('rules.newPlaylist')}
@@ -4996,7 +4817,7 @@ export function RulesPage({
                     type="checkbox"
                     checked={copyRemoveAfter}
                     onChange={(e) => setCopyRemoveAfter(e.target.checked)}
-                    className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                    className="mt-0.5 rounded border-slate-300 dark:border-zinc-600 text-[#b9481d] focus:ring-[#d85a2b]/30"
                   />
                   <div className="space-y-0.5">
                     <div className="text-xs font-medium text-slate-900 dark:text-zinc-100">
@@ -5044,7 +4865,7 @@ export function RulesPage({
             {/* Multi-Source Breakdown & Cross-Source Dedup Summary */}
             {((dryRunResult.crossSourceDedupCount ?? 0) > 0 ||
               (dryRunResult.sourceBreakdown && dryRunResult.sourceBreakdown.length > 1)) && (
-              <div className="rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/60 px-3.5 py-2.5 space-y-2">
+              <div className="rounded-lg bg-stone-100/70 dark:bg-zinc-800/30 border border-stone-200/80 dark:border-zinc-700/60 px-3.5 py-2.5 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   {dryRunResult.sourceBreakdown && dryRunResult.sourceBreakdown.length > 1 && (
                     <Pill tone="info" mono>
@@ -5230,7 +5051,7 @@ export function RulesPage({
                                     href={sourceVideoUrl}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="text-[13px] font-medium text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 hover:underline inline-flex items-center gap-1"
+                                    className="text-[13px] font-medium text-slate-900 dark:text-zinc-100 hover:text-[#b9481d] dark:hover:text-[#ee8358] hover:underline inline-flex items-center gap-1"
                                   >
                                     <span>{item.sourceTrack.title}</span>
                                     <ExternalLink className="size-3 shrink-0 opacity-70" />
@@ -5271,7 +5092,7 @@ export function RulesPage({
                                         href={candVideoUrl}
                                         target="_blank"
                                         rel="noreferrer"
-                                        className="text-[13px] font-medium text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
+                                        className="text-[13px] font-medium text-slate-900 dark:text-zinc-100 hover:text-[#b9481d] dark:hover:text-[#ee8358] hover:underline"
                                       >
                                         {candTrack.title}
                                       </a>
@@ -5289,7 +5110,7 @@ export function RulesPage({
                                         href={candVideoUrl}
                                         target="_blank"
                                         rel="noreferrer"
-                                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:text-zinc-300 hover:border-blue-400 hover:text-blue-600 dark:hover:border-blue-500 dark:hover:text-blue-400 transition-colors"
+                                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:text-zinc-300 hover:border-stone-400 hover:text-[#b9481d] dark:hover:border-[#e26d3f] dark:hover:text-[#ee8358] transition-colors"
                                       >
                                         <ExternalLink className="size-3 shrink-0" />
                                         <span>{t('videoLibrary.watchVideo')}</span>
